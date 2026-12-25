@@ -76,7 +76,6 @@ jobs:
       - name: Install uniffi-bindgen-cli from git
         run: |
           cargo install --git https://github.com/mozilla/uniffi-rs uniffi-bindgen-cli
-          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Cache cargo registry
         uses: actions/cache@v4
@@ -94,7 +93,7 @@ jobs:
 
       - name: Generate UniFFI Kotlin bindings
         run: |
-          uniffi-bindgen generate \
+          "$HOME/.cargo/bin/uniffi-bindgen" generate \
             --library target/aarch64-linux-android/debug/libantimatter.so \
             --language kotlin \
             --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
