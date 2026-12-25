@@ -7,6 +7,10 @@ android {
     namespace = "me.shadow.antimatter"
     compileSdk = 35
 
+    signingConfigs {
+        create("release")
+    }
+
     defaultConfig {
         applicationId = "me.shadow.antimatter"
         minSdk = 26
@@ -22,10 +26,9 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig signingConfigs.debug
+            signingConfig = signingConfigs.getByName("release")
         }
         debug {
-            signingConfig signingConfigs.debug
         }
     }
 
@@ -35,11 +38,11 @@ android {
     }
 
     kotlinOptions {
-        jvmTarget = JavaVersion.VERSION_1_8
+        jvmTarget = "1.8"
     }
 
     sourceSets {
-        main {
+        getByName("main") {
             jniLibs.srcDirs("src/main/jniLibs")
         }
     }
