@@ -1,24 +1,35 @@
 package me.shadow.antimatter
 
 import android.os.Bundle
-import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import me.shadow.antimatter.ui.theme.AntimatterTheme
+import me.shadow.antimatter.uniffi.Antimatter
 
-class MainActivity : AppCompatActivity() {
-
-    external fun helloFromRust(): String
-
-    companion object {
-        init {
-            System.loadLibrary("antimatter")
-        }
-    }
+class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val textView = TextView(this)
-        textView.text = helloFromRust()
-        textView.textSize = 24f
-        setContentView(textView)
+        setContent {
+            AntimatterTheme {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background
+                ) {
+                    Greeting(Antimatter.hello())
+                }
+            }
+        }
     }
+}
+
+@Composable
+fun Greeting(message: String) {
+    Text(text = message)
 }

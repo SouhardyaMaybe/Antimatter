@@ -25,6 +25,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk
 
+      - name: Install uniffi-bindgen-cli
+        run: cargo install uniffi-bindgen-cli --version 0.27
+
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -36,6 +39,14 @@ jobs:
       - name: Build Rust library for Android (release)
         run: |
           cargo ndk build --target aarch64-linux-android --release
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/app/src/main/kotlin/me/shadow/antimatter/uniffi
+          uniffi-bindgen generate \
+            --library target/aarch64-linux-android/release/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
 
       - name: Copy native library to app jniLibs
         run: |

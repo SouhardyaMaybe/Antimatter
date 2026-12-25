@@ -73,6 +73,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk
 
+      - name: Install uniffi-bindgen-cli
+        run: cargo install uniffi-bindgen-cli --version 0.27
+
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -83,9 +86,17 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      - name: Build Rust library for Android
+      - name: Build Rust library for Android (arm64-v8a)
         run: |
           cargo ndk build --target aarch64-linux-android
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/app/src/main/kotlin/me/shadow/antimatter/uniffi
+          uniffi-bindgen generate \
+            --library target/aarch64-linux-android/debug/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
 
       - name: Copy native library to app jniLibs
         run: |
@@ -135,3 +146,104 @@ jobs:
             find android/app/build -name "*.apk" 2>/dev/null || true
             exit 1
           fi
+
+  android-instrumented-test:
+    name: Instrumented test (x86_64 emulator)
+    needs: rust-checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable + cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android
+          components: rust-src
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+
+      - name: Install uniffi-bindgen-cli
+        run: cargo install uniffi-bindgen-cli --version 0.27
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: Build Rust library for Android (x86_64, test only)
+        run: |
+          cargo ndk build --target x86_64-linux-android
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          mkdir -p android/app/src/main/kotlin/me/shadow/antimatter/uniffi
+          uniffi-bindgen generate \
+            --library target/x86_64-linux-android/debug/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
+
+      - name: Copy native library to app jniLibs (x86_64, test only)
+        run: |
+          mkdir -p android/app/src/main/jniLibs/x86_64
+          cp target/x86_64-linux-android/debug/libantimatter.so \
+            android/app/src/main/jniLibs/x86_64/libantimatter.so
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Download and install Gradle
+        run: |
+          GRADLE_VERSION=8.11
+          curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> $GITHUB_ENV
+          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> $GITHUB_PATH
+
+      - name: Install Android SDK and emulator
+        run: |
+          mkdir -p /tmp/android-sdk
+          cd /tmp/android-sdk
+          curl -sL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o cmdline-tools.zip
+          unzip -q cmdline-tools.zip
+          mv cmdline-tools/cmdline-tools cmdline-tools-latest
+          mkdir -p cmdline-tools
+          mv cmdline-tools-latest cmdline-tools/latest
+          echo "ANDROID_HOME=/tmp/android-sdk" >> $GITHUB_ENV
+          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
+          yes | sdkmanager --licenses
+          sdkmanager "platform-tools" "emulator" "platforms;android-28" "system-images;android-28;google_apis;x86_64"
+
+      - name: Create and start emulator
+        run: |
+          echo "no" | avdmanager create avd -n test_avd -k "system-images;android-28;google_apis;x86_64" -d pixel_4
+          $ANDROID_HOME/emulator/emulator -avd test_avd -no-snapshot -no-window -gpu off -qemu -enable-kvm &
+          echo "Waiting for emulator to boot..."
+          $ANDROID_HOME/platform-tools/adb wait-for-device
+          $ANDROID_HOME/platform-tools/adb shell "until [ \$(getprop sys.boot_completed) = 1 ]; do sleep 1; done"
+
+      - name: Build debug APK
+        run: |
+          "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace
+
+      - name: Run instrumented test
+        run: |
+          "$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace \
+            -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
+
+      - name: Upload test results
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-results
+          path: android/app/build/outputs/androidTest-results/
+          retention-days: 7
