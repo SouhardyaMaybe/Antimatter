@@ -1,0 +1,27 @@
+# Gradle
+.gradle/
+build/
+!src/main/jniLibs/
+!src/main/kotlin/me/shadow/antimatter/uniffi/
+
+# Android
+*.apk
+*.aab
+local.properties
+*.keystore
+*.jks
+
+# Rust
+target/
+Cargo.lock
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# OS
+.DS_Store
+
+# Environment
+.env

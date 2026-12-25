@@ -1,0 +1,126 @@
+name: Build Antimatter
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust-checks:
+    name: Rust checks (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: cargo fmt --check
+        run: cargo fmt --check --all
+
+      - name: cargo clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: cargo test
+        run: cargo test --all-targets
+
+  android-build:
+    name: Build debug APK (Android)
+    needs: rust-checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable + cargo-ndk
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+          components: rust-src
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk
+
+      - name: Install uniffi-bindgen
+        run: cargo install uniffi_bindgen
+
+      - name: Cache cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
+
+      - name: Build Rust library for Android
+        run: |
+          cargo-ndk build --target aarch64-linux-android
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          uniffi-bindgen generate \
+            --library target/aarch64-linux-android/debug/libantimatter.so \
+            --udl target/aarch64-linux-android/debug/antimatter.udl \
+            --language kotlin \
+            --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
+
+      - name: Copy native library to app jniLibs
+        run: |
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          cp target/aarch64-linux-android/debug/libantimatter.so \
+            android/app/src/main/jniLibs/arm64-v8a/libantimatter.so
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Download and install Gradle
+        run: |
+          GRADLE_VERSION=8.11
+          curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          unzip -q /tmp/gradle.zip -d /tmp
+          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> $GITHUB_ENV
+          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> $GITHUB_PATH
+
+      - name: Build debug APK
+        run: |
+          cd android
+          ../$GRADLE_HOME/bin/gradle :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: antimatter-debug-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 7
+
+      - name: Print APK size
+        run: |
+          if [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            ls -lh android/app/build/outputs/apk/debug/app-debug.apk
+          else
+            echo "APK not found - build may have failed"
+            find android/app/build -name "*.apk" 2>/dev/null || true
+            exit 1
+          fi
