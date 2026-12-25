@@ -1,10 +1,10 @@
 package me.shadow.antimatter
 
 import android.os.Bundle
+import android.app.Activity
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : Activity() {
 
     external fun helloFromRust(): String
 

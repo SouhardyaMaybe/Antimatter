@@ -7,17 +7,12 @@ android {
     namespace = "me.shadow.antimatter"
     compileSdk = 34
 
-    signingConfigs {
-        create("release")
-    }
-
     defaultConfig {
         applicationId = "me.shadow.antimatter"
         minSdk = 26
         targetSdk = 28
         versionCode = 1
         versionName = "0.1.0"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -27,7 +22,6 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
         }
         debug {
         }
@@ -47,9 +41,4 @@ android {
             jniLibs.srcDirs("src/main/jniLibs")
         }
     }
-}
-
-dependencies {
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.appcompat:appcompat:1.6.1")
 }
