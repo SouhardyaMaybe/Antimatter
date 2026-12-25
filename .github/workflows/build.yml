@@ -59,7 +59,7 @@ jobs:
         run: cargo install cargo-ndk
 
       - name: Install uniffi-bindgen
-        run: cargo install uniffi-bindgen
+        run: cargo install uniffi
 
       - name: Cache cargo registry
         uses: actions/cache@v4
