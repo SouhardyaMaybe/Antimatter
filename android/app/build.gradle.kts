@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "me.shadow.antimatter"
-    compileSdk = 35
+    compileSdk = 34
 
     signingConfigs {
         create("release")
@@ -47,21 +47,9 @@ android {
             jniLibs.srcDirs("src/main/jniLibs")
         }
     }
-
-    buildFeatures {
-        compose = true
-    }
 }
 
 dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.0")
-    implementation("androidx.compose.material3:material3:1.3.1")
-    implementation("androidx.compose.ui:ui:1.7.3")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.1")
-
-    androidTestImplementation("androidx.compose.ui:ui-test-junit4:1.7.3")
-    androidTestImplementation("androidx.test.ext:junit:1.1.5")
-    androidTestImplementation("androidx.test:runner:1.5.2")
-    androidTestImplementation("androidx.test:rules:1.5.0")
+    implementation("androidx.appcompat:appcompat:1.6.1")
 }
