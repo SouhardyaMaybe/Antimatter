@@ -1,7 +1,7 @@
 use jni::{
-    objects::{JClass, JString},
-    JNIEnv,
+    objects::{JClass, JString>,
     sys::jstring,
+    JNIEnv,
 };
 
 /// Returns a greeting from the Rust core via JNI.
