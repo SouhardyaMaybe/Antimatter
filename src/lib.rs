@@ -1,5 +1,4 @@
-use jni::JNIEnv;
-use jni::objects::{JClass, JString};
+use jni::{JNIEnv, objects::{JClass, JString}};
 use jni::sys::jstring;
 
 /// Returns a greeting from the Rust core via JNI.
