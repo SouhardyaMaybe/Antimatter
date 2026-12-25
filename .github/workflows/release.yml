@@ -43,19 +43,7 @@ jobs:
 
       - name: Generate UniFFI Kotlin bindings
         run: |
-          UNIFFI_BINDGEN=""
-          for candidate in "$HOME/.cargo/bin/uniffi-bindgen" "$HOME/.cargo/bin/uniffi_bindgen" "$HOME/.cargo/bin/uniffi-bindgen-cli"; do
-            if [ -x "$candidate" ]; then
-              UNIFFI_BINDGEN="$candidate"
-              break
-            fi
-          done
-          if [ -z "$UNIFFI_BINDGEN" ]; then
-            echo "ERROR: uniffi-bindgen binary not found in $HOME/.cargo/bin"
-            ls -la "$HOME/.cargo/bin/" | grep uniffi || true
-            exit 1
-          fi
-          "$UNIFFI_BINDGEN" generate \
+          /home/runner/.cargo/bin/uniffi-bindgen-cli generate \
             --library target/aarch64-linux-android/release/libantimatter.so \
             --language kotlin \
             --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
