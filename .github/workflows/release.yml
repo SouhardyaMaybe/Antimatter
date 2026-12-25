@@ -35,7 +35,7 @@ jobs:
 
       - name: Build Rust library for Android (release)
         run: |
-          cargo-ndk build --target aarch64-linux-android --release
+          cargo ndk build --target aarch64-linux-android --release
 
       - name: Copy native library to app jniLibs
         run: |

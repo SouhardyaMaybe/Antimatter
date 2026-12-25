@@ -70,7 +70,7 @@ jobs:
 
       - name: Build Rust library for Android
         run: |
-          cargo-ndk build --target aarch64-linux-android
+          cargo ndk build --target aarch64-linux-android
 
       - name: Copy native library to app jniLibs
         run: |
