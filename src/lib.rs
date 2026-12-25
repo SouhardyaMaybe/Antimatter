@@ -1,8 +1,8 @@
 use jni::{
     objects::{JClass, JString},
     JNIEnv,
+    sys::jstring,
 };
-use jni::sys::jstring;
 
 /// Returns a greeting from the Rust core via JNI.
 #[no_mangle]
