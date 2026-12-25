@@ -10,9 +10,16 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import me.shadow.antimatter.ui.theme.AntimatterTheme
-import me.shadow.antimatter.uniffi.Antimatter
 
 class MainActivity : ComponentActivity() {
+
+    external fun helloFromRust(): String
+
+    companion object {
+        init {
+            System.loadLibrary("antimatter")
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -22,7 +29,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    Greeting(Antimatter.hello())
+                    Greeting(helloFromRust())
                 }
             }
         }
