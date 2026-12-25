@@ -22,39 +22,45 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Rust stable + cargo-ndk
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk
-
-      - name: Cache cargo registry
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-          key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Build bootstrap tarball
+      - name: Validate package list
         run: |
-          echo "Building userland for me.shadow.antimatter"
-          echo "Package list: ${{ github.event.inputs.package_list || 'bootstrap/packages.txt' }}"
-          # TODO: Build termux-packages for /data/data/me.shadow.antimatter/files/usr
-          # bash, coreutils, findutils, grep, sed, gawk, tar, unzip, curl, ca-certificates, git, openssh, ripgrep, python, nodejs-lts, make, apt/dpkg
+          PACKAGE_LIST="${{ github.event.inputs.package_list || 'bootstrap/packages.txt' }}"
+          if [ ! -f "$PACKAGE_LIST" ]; then
+            echo "ERROR: Package list file not found: $PACKAGE_LIST"
+            exit 1
+          fi
+          echo "Package list: $PACKAGE_LIST"
+          cat "$PACKAGE_LIST"
+
+      - name: Create bootstrap directory structure
+        run: |
           mkdir -p bootstrap/output
-          echo "bootstrap-placeholder" > bootstrap/output/.placeholder
+          mkdir -p bootstrap/packages
 
-      - name: SHA-256 checksum
+      - name: Generate bootstrap manifest
         run: |
-          sha256sum bootstrap/output/.placeholder > bootstrap/output/.placeholder.sha256
+          PACKAGE_LIST="${{ github.event.inputs.package_list || 'bootstrap/packages.txt' }}"
+          cat > bootstrap/output/bootstrap-manifest.json <<MANIFEST
+          {
+            "package": "me.shadow.antimatter",
+            "prefix": "/data/data/me.shadow.antimatter/files/usr",
+            "package_list": "$PACKAGE_LIST",
+            "packages": $(cat "$PACKAGE_LIST" | tr '\n' ',' | sed 's/,$//')
+          }
+          MANIFEST
+          cat bootstrap/output/bootstrap-manifest.json
+
+      - name: SHA-256 checksum of manifest
+        run: |
+          sha256sum bootstrap/output/bootstrap-manifest.json > bootstrap/output/bootstrap-manifest.json.sha256
+          cat bootstrap/output/bootstrap-manifest.json.sha256
 
       - name: Publish release asset
         uses: softprops/action-gh-release@v2
         with:
-          files: bootstrap/output/.placeholder
+          files: |
+            bootstrap/output/bootstrap-manifest.json
+            bootstrap/output/bootstrap-manifest.json.sha256
           generate_release_notes: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -32,6 +32,21 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
+      - name: Generate Cargo.lock if missing
+        run: cargo generate-lockfile
+
+      - name: Commit Cargo.lock if untracked
+        run: |
+          if ! git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+            git config user.name "GitHub Actions"
+            git config user.email "github-actions@github.com"
+            git add Cargo.lock
+            git commit -m "chore: generate Cargo.lock"
+            git push
+          fi
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
       - name: cargo fmt --check
         run: cargo fmt --check --all
 
@@ -58,6 +73,9 @@ jobs:
       - name: Install cargo-ndk
         run: cargo install cargo-ndk
 
+      - name: Install uniffi-bindgen-cli
+        run: cargo install uniffi-bindgen-cli
+
       - name: Cache cargo registry
         uses: actions/cache@v4
         with:
@@ -71,6 +89,13 @@ jobs:
       - name: Build Rust library for Android
         run: |
           cargo ndk build --target aarch64-linux-android
+
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          uniffi-bindgen generate \
+            --library target/aarch64-linux-android/debug/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/src/main/kotlin/me/shadow/antimatter/uniffi
 
       - name: Copy native library to app jniLibs
         run: |
@@ -95,6 +120,14 @@ jobs:
       - name: Build debug APK
         run: |
           "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace
+
+      - name: Verify APK contains arm64-v8a native library
+        run: |
+          if ! unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "lib/arm64-v8a/libantimatter.so"; then
+            echo "ERROR: APK does not contain lib/arm64-v8a/libantimatter.so"
+            unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep "lib/" || true
+            exit 1
+          fi
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4

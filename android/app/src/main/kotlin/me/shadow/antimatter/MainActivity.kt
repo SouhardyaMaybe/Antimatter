@@ -10,6 +10,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import me.shadow.antimatter.ui.theme.AntimatterTheme
+import me.shadow.antimatter.uniffi.Antimatter
 
 class MainActivity : ComponentActivity() {
 
@@ -21,7 +22,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    Greeting("Antimatter")
+                    Greeting(Antimatter.hello())
                 }
             }
         }
@@ -29,6 +30,6 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun Greeting(name: String) {
-    Text(text = "Hello, $name!")
+fun Greeting(message: String) {
+    Text(text = message)
 }
