@@ -26,7 +26,9 @@ jobs:
         run: cargo install cargo-ndk
 
       - name: Install uniffi-bindgen-cli from git
-        run: cargo install --git https://github.com/mozilla/uniffi-rs uniffi-bindgen-cli
+        run: |
+          cargo install --git https://github.com/mozilla/uniffi-rs uniffi-bindgen-cli
+          echo "$HOME/.cargo/bin" >> $GITHUB_PATH
 
       - name: Cache cargo registry
         uses: actions/cache@v4
