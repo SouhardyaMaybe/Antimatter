@@ -59,8 +59,7 @@ jobs:
 
       - name: Build release APK
         run: |
-          cd android
-          "$GRADLE_HOME/bin/gradle" :app:assembleRelease --no-daemon --stacktrace \
+          "$GRADLE_HOME/bin/gradle" :android:app:assembleRelease --no-daemon --stacktrace \
             -Pandroid.injected.signing.store.file=${{ env.KEYSTORE_PATH }} \
             -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
             -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \

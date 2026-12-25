@@ -94,8 +94,7 @@ jobs:
 
       - name: Build debug APK
         run: |
-          cd android
-          "$GRADLE_HOME/bin/gradle" :app:assembleDebug --no-daemon --stacktrace
+          "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v4
