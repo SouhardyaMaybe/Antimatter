@@ -23,3 +23,9 @@ target/
 
 # Environment
 .env
+
+# Bootstrap build outputs
+/ci-data/
+/dist/
+/termux-packages/
+/build-scratch/

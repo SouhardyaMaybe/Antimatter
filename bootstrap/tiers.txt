@@ -1,0 +1,11 @@
+# Build tiers, in build order (one tier per line, "tierN: pkg pkg ...").
+# Resolution must produce exactly the packages below in each tier, and every
+# dependency must already be built earlier in the concatenated order.
+# Tier 1: foundation libraries and platform-independent packages
+tier1: brotli ca-certificates dash libandroid-support libc++ libexpat libgmp libiconv liblzma libnghttp2 libnghttp3 ncurses pcre2 less libandroid-selinux readline zlib termux-licenses openssl3 zstd
+# Tier 2: shells and TLS
+tier2: bash openssl
+# Tier 3: coreutils and network libraries
+tier3: coreutils libngtcp2 libssh2 libcurl
+# Tier 4: git
+tier4: git
