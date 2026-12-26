@@ -120,16 +120,9 @@ jobs:
           PACKAGES: ${{ needs.plan.outputs.tier1_packages }}
         run: |
           set -euo pipefail
-          mkdir -p ci-data "$SCRATCH_DIR/work"
           read -r -a PKGS <<< "$PACKAGES"
-          docker run --rm --user 1001:1001 \
-            -e HOME=/home/builder \
-            -v "$PWD:/antimatter:ro" \
-            -v "$SCRATCH_DIR/termux-packages:/home/builder/termux-packages" \
-            -v "$SCRATCH_DIR/work:/work" \
-            -v "$PWD/ci-data:/data" \
-            "$IMAGE" \
-            bash /antimatter/bootstrap/build-packages.sh "${PKGS[@]}"
+          bash bootstrap/run-package-builder.sh \
+            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
 
       - name: Verify tier 1 outputs
         env:
@@ -215,16 +208,9 @@ jobs:
           PACKAGES: ${{ needs.plan.outputs.tier2_packages }}
         run: |
           set -euo pipefail
-          mkdir -p "$SCRATCH_DIR/work"
           read -r -a PKGS <<< "$PACKAGES"
-          docker run --rm --user 1001:1001 \
-            -e HOME=/home/builder \
-            -v "$PWD:/antimatter:ro" \
-            -v "$SCRATCH_DIR/termux-packages:/home/builder/termux-packages" \
-            -v "$SCRATCH_DIR/work:/work" \
-            -v "$PWD/ci-data:/data" \
-            "$IMAGE" \
-            bash /antimatter/bootstrap/build-packages.sh "${PKGS[@]}"
+          bash bootstrap/run-package-builder.sh \
+            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
 
       - name: Verify tier 2 outputs
         env:
@@ -310,16 +296,9 @@ jobs:
           PACKAGES: ${{ needs.plan.outputs.tier3_packages }}
         run: |
           set -euo pipefail
-          mkdir -p "$SCRATCH_DIR/work"
           read -r -a PKGS <<< "$PACKAGES"
-          docker run --rm --user 1001:1001 \
-            -e HOME=/home/builder \
-            -v "$PWD:/antimatter:ro" \
-            -v "$SCRATCH_DIR/termux-packages:/home/builder/termux-packages" \
-            -v "$SCRATCH_DIR/work:/work" \
-            -v "$PWD/ci-data:/data" \
-            "$IMAGE" \
-            bash /antimatter/bootstrap/build-packages.sh "${PKGS[@]}"
+          bash bootstrap/run-package-builder.sh \
+            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
 
       - name: Verify tier 3 outputs
         env:
@@ -405,16 +384,9 @@ jobs:
           PACKAGES: ${{ needs.plan.outputs.tier4_packages }}
         run: |
           set -euo pipefail
-          mkdir -p "$SCRATCH_DIR/work"
           read -r -a PKGS <<< "$PACKAGES"
-          docker run --rm --user 1001:1001 \
-            -e HOME=/home/builder \
-            -v "$PWD:/antimatter:ro" \
-            -v "$SCRATCH_DIR/termux-packages:/home/builder/termux-packages" \
-            -v "$SCRATCH_DIR/work:/work" \
-            -v "$PWD/ci-data:/data" \
-            "$IMAGE" \
-            bash /antimatter/bootstrap/build-packages.sh "${PKGS[@]}"
+          bash bootstrap/run-package-builder.sh \
+            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
 
       - name: Verify tier 4 outputs
         env:
