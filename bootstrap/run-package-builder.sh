@@ -5,8 +5,7 @@
 # Usage: run-package-builder.sh <termux-packages-dir> <package> [<package>...]
 #
 # Environment:
-#   IMAGE        pinned builder image reference (builtin-image digest)
-#   SCRATCH_DIR  host scratch directory (mounted at /work in the container)
+#   IMAGE        pinned builder image reference (pinned by digest)
 #
 # The build toolchain is mounted with fuse-overlayfs (see termux-packages
 # scripts/build/toolchain/termux_setup_toolchain_30.sh), so the container needs
@@ -21,7 +20,6 @@ fi
 TP_DIR="$1"
 shift
 : "${IMAGE:?IMAGE must be set to the pinned builder image}"
-: "${SCRATCH_DIR:?SCRATCH_DIR must be set}"
 
 # Make sure the FUSE device exists on the runner (GitHub-hosted runners are
 # full VMs; the module is normally loaded already).
@@ -43,7 +41,27 @@ if [[ ! -f "$SECCOMP_PROFILE" ]]; then
   exit 1
 fi
 
-mkdir -p ci-data "$SCRATCH_DIR/work"
+# Ubuntu 24.04+ no longer honours apparmor=unconfined for FUSE mounts, so load
+# the same restricted AppArmor profile that termux-packages' run-docker.sh uses.
+# It permits fuse-overlayfs mounts only under /home/builder/.termux-build/.
+APPARMOR_PROFILE_NAME="antimatter-builder"
+DOCKER_SECURITY_OPTS=(--security-opt "seccomp=$SECCOMP_PROFILE")
+if command -v apparmor_parser >/dev/null 2>&1 && sudo aa-status --enabled >/dev/null 2>&1; then
+  APPARMOR_PROFILE_SRC="$TP_DIR/scripts/profile-restricted.apparmor"
+  if [[ ! -f "$APPARMOR_PROFILE_SRC" ]]; then
+    echo "ERROR: missing AppArmor profile $APPARMOR_PROFILE_SRC" >&2
+    exit 1
+  fi
+  APPARMOR_PROFILE_TMP="$(mktemp)"
+  trap 'rm -f "$APPARMOR_PROFILE_TMP"' EXIT
+  sed "s/{{CONTAINER_NAME}}/$APPARMOR_PROFILE_NAME/g" "$APPARMOR_PROFILE_SRC" > "$APPARMOR_PROFILE_TMP"
+  sudo apparmor_parser -rK "$APPARMOR_PROFILE_TMP"
+  DOCKER_SECURITY_OPTS+=(--security-opt "apparmor=_custom-termux-package-builder-$APPARMOR_PROFILE_NAME")
+else
+  echo "WARNING: AppArmor is unavailable; using Docker's default profile" >&2
+fi
+
+mkdir -p ci-data
 
 echo "Running builder image: $IMAGE"
 echo "Packages: $*"
@@ -52,11 +70,9 @@ docker run --rm --init \
   -e HOME=/home/builder \
   --device /dev/fuse \
   --cap-add CAP_SYS_ADMIN \
-  --security-opt "seccomp=$SECCOMP_PROFILE" \
-  --security-opt apparmor=unconfined \
+  "${DOCKER_SECURITY_OPTS[@]}" \
   -v "$PWD:/antimatter:ro" \
   -v "$TP_DIR:/home/builder/termux-packages" \
-  -v "$SCRATCH_DIR/work:/work" \
   -v "$PWD/ci-data:/data" \
   "$IMAGE" \
   bash /antimatter/bootstrap/build-packages.sh "$@"

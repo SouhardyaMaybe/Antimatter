@@ -8,7 +8,6 @@
 #                                    data/data/me.shadow.antimatter/files/usr (live prefix)
 #                                    data/data/.built-packages (per-package built markers)
 #                                    data/output (*.deb output)
-#   /work                          ephemeral scratch (TERMUX_TOPDIR, TMPDIR)
 #
 # Usage: build-packages.sh <package> [<package>...]
 # Packages must be passed in tier/dependency build order.
@@ -20,8 +19,10 @@ if [[ $# -eq 0 ]]; then
 fi
 
 export HOME=/home/builder
-export TERMUX_TOPDIR=/work/.termux-build
-export TMPDIR=/work/tmp
+# Keep the scratch tree under /home/builder/.termux-build: the AppArmor profile
+# loaded by run-package-builder.sh only allows fuse-overlayfs mounts there.
+export TERMUX_TOPDIR=/home/builder/.termux-build
+export TMPDIR=/home/builder/.termux-build/tmp
 export TERMUX_PACKAGES_OFFLINE=false
 
 mkdir -p "$HOME/.config/termux" "$TERMUX_TOPDIR" "$TMPDIR" \
