@@ -225,10 +225,9 @@ jobs:
           arch: x86_64
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: |
-            "$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace --console=plain \
-              -Pantimatter.abis=x86_64 \
-              -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
+          # The action executes each line of `script` in its own shell, so the
+          # Gradle invocation below must stay on a single line.
+          script: '"$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace --console=plain -Pantimatter.abis=x86_64 -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true'
 
       - name: Upload test results
         if: always()

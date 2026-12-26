@@ -49,6 +49,12 @@ android {
         compose = true
     }
 
+    lint {
+        // targetSdk 28 is a hard requirement of the Antimatter spec, so the
+        // Play Store target-SDK freshness check does not apply here.
+        disable += "ExpiredTargetSdkVersion"
+    }
+
     sourceSets {
         getByName("main") {
             kotlin.directories += "build/generated/uniffi/main/kotlin"
