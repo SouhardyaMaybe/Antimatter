@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust stable + cargo-ndk
         uses: dtolnay/rust-toolchain@stable
@@ -23,15 +23,17 @@ jobs:
           components: rust-src
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
           key: cargo-registry-${{ runner.os }}-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            cargo-registry-${{ runner.os }}-
 
       - name: Build Rust library for Android (release)
         run: |
@@ -43,23 +45,32 @@ jobs:
           cp target/aarch64-linux-android/release/libantimatter.so \
             android/app/src/main/jniLibs/arm64-v8a/libantimatter.so
 
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          cargo run --features=uniffi/cli --bin uniffi-bindgen -- \
+            generate target/aarch64-linux-android/release/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/build/generated/uniffi/main/kotlin
+          find android/app/build/generated/uniffi/main/kotlin -type f
+          test -n "$(find android/app/build/generated/uniffi/main/kotlin -name '*.kt' -print -quit)"
+
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Download and install Gradle
         run: |
-          GRADLE_VERSION=8.11
-          curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          GRADLE_VERSION=9.9.4
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp
-          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> $GITHUB_ENV
-          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> $GITHUB_PATH
+          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
+          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Build release APK
         run: |
-          "$GRADLE_HOME/bin/gradle" :android:app:assembleRelease --no-daemon --stacktrace \
+          "$GRADLE_HOME/bin/gradle" :android:app:assembleRelease --no-daemon --stacktrace --console=plain \
             -Pandroid.injected.signing.store.file=${{ env.KEYSTORE_PATH }} \
             -Pandroid.injected.signing.store.password=${{ secrets.KEYSTORE_PASSWORD }} \
             -Pandroid.injected.signing.key.alias=${{ secrets.KEY_ALIAS }} \
@@ -78,7 +89,7 @@ jobs:
           sha256sum android/app/build/outputs/apk/release/app-release.apk > android/app/build/outputs/apk/release/app-release.apk.sha256
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3.1.1
         with:
           files: |
             android/app/build/outputs/apk/release/app-release.apk

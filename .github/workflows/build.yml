@@ -13,9 +13,11 @@ jobs:
   rust-checks:
     name: Rust checks (fmt, clippy, test)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust stable toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -23,7 +25,7 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -32,20 +34,21 @@ jobs:
           restore-keys: |
             cargo-registry-${{ runner.os }}-
 
-      - name: Generate Cargo.lock if missing
+      - name: Generate Cargo.lock
         run: cargo generate-lockfile
 
-      - name: Commit Cargo.lock if untracked
+      - name: Commit Cargo.lock if changed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
-          if ! git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
-            git config user.name "GitHub Actions"
-            git config user.email "github-actions@github.com"
+          if [ ! -f Cargo.lock ] || ! git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1 || ! git diff --quiet -- Cargo.lock; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add Cargo.lock
-            git commit -m "chore: generate Cargo.lock"
+            git commit -m "chore: update Cargo.lock"
             git push
+          else
+            echo "Cargo.lock is up to date"
           fi
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: cargo fmt --check
         run: cargo fmt --check --all
@@ -62,7 +65,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust stable + cargo-ndk
         uses: dtolnay/rust-toolchain@stable
@@ -71,10 +74,10 @@ jobs:
           components: rust-src
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -84,8 +87,7 @@ jobs:
             cargo-registry-${{ runner.os }}-
 
       - name: Build Rust library for Android (arm64-v8a)
-        run: |
-          cargo ndk build --target aarch64-linux-android
+        run: cargo ndk build --target aarch64-linux-android
 
       - name: Copy native library to app jniLibs
         run: |
@@ -93,23 +95,36 @@ jobs:
           cp target/aarch64-linux-android/debug/libantimatter.so \
             android/app/src/main/jniLibs/arm64-v8a/libantimatter.so
 
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          cargo run --features=uniffi/cli --bin uniffi-bindgen -- \
+            generate target/aarch64-linux-android/debug/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/build/generated/uniffi/main/kotlin
+          find android/app/build/generated/uniffi/main/kotlin -type f
+          test -n "$(find android/app/build/generated/uniffi/main/kotlin -name '*.kt' -print -quit)"
+
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Download and install Gradle
         run: |
-          GRADLE_VERSION=8.11
-          curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          GRADLE_VERSION=9.9.4
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp
-          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> $GITHUB_ENV
-          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> $GITHUB_PATH
+          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
+          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
 
       - name: Build debug APK
         run: |
-          "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace
+          "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace --console=plain
+
+      - name: Run Android lint
+        run: |
+          "$GRADLE_HOME/bin/gradle" :android:app:lintDebug --no-daemon --stacktrace --console=plain
 
       - name: Verify APK contains arm64-v8a native library
         run: |
@@ -120,7 +135,7 @@ jobs:
           fi
 
       - name: Upload debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: antimatter-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
@@ -142,7 +157,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7.0.1
 
       - name: Install Rust stable + cargo-ndk
         uses: dtolnay/rust-toolchain@stable
@@ -151,10 +166,10 @@ jobs:
           components: rust-src
 
       - name: Install cargo-ndk
-        run: cargo install cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Cache cargo registry
-        uses: actions/cache@v4
+        uses: actions/cache@v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -173,55 +188,54 @@ jobs:
           cp target/x86_64-linux-android/debug/libantimatter.so \
             android/app/src/main/jniLibs/x86_64/libantimatter.so
 
+      - name: Generate UniFFI Kotlin bindings
+        run: |
+          cargo run --features=uniffi/cli --bin uniffi-bindgen -- \
+            generate target/x86_64-linux-android/debug/libantimatter.so \
+            --language kotlin \
+            --out-dir android/app/build/generated/uniffi/main/kotlin
+          find android/app/build/generated/uniffi/main/kotlin -type f
+          test -n "$(find android/app/build/generated/uniffi/main/kotlin -name '*.kt' -print -quit)"
+
       - name: Setup JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6.3.0
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - name: Download and install Gradle
         run: |
-          GRADLE_VERSION=8.11
-          curl -sL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
+          GRADLE_VERSION=9.9.4
+          curl -fsSL "https://services.gradle.org/distributions/gradle-${GRADLE_VERSION}-bin.zip" -o /tmp/gradle.zip
           unzip -q /tmp/gradle.zip -d /tmp
-          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> $GITHUB_ENV
-          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> $GITHUB_PATH
+          echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
+          echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
 
-      - name: Install Android SDK and emulator
+      - name: Enable KVM
         run: |
-          mkdir -p /tmp/android-sdk
-          cd /tmp/android-sdk
-          curl -sL "https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip" -o cmdline-tools.zip
-          unzip -q cmdline-tools.zip
-          mv cmdline-tools/cmdline-tools cmdline-tools-latest
-          mkdir -p cmdline-tools
-          mv cmdline-tools-latest cmdline-tools/latest
-          echo "ANDROID_HOME=/tmp/android-sdk" >> $GITHUB_ENV
-          echo "$ANDROID_HOME/cmdline-tools/latest/bin" >> $GITHUB_PATH
-          echo "$ANDROID_HOME/platform-tools" >> $GITHUB_PATH
-          yes | sdkmanager --licenses
-          sdkmanager "platform-tools" "emulator" "platforms;android-28" "system-images;android-28;google_apis;x86_64"
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
 
-      - name: Create and start emulator
-        run: |
-          echo "no" | avdmanager create avd -n test_avd -k "system-images;android-28;google_apis;x86_64" -d pixel_4
-          $ANDROID_HOME/emulator/emulator -avd test_avd -no-snapshot -no-window -gpu off -qemu -enable-kvm &
-          echo "Waiting for emulator to boot..."
-          $ANDROID_HOME/platform-tools/adb wait-for-device
-          $ANDROID_HOME/platform-tools/adb shell "until [ \$(getprop sys.boot_completed) = 1 ]; do sleep 1; done"
-
-      - name: Build debug APK
-        run: |
-          "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace
-
-      - name: Run instrumented test
-        run: |
-          "$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace \
-            -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
+      - name: Run instrumented test on emulator
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 28
+          target: default
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: |
+            "$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace --console=plain \
+              -Pantimatter.abis=x86_64 \
+              -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true
 
       - name: Upload test results
-        uses: actions/upload-artifact@v4
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-results
-          path: android/app/build/outputs/androidTest-results/
+          path: |
+            android/app/build/outputs/androidTest-results/
+            android/app/build/reports/androidTests/connected/
           retention-days: 7

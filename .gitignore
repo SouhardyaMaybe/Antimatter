@@ -1,8 +1,6 @@
 # Gradle
 .gradle/
 build/
-!src/main/jniLibs/
-!src/main/kotlin/me/shadow/antimatter/uniffi/
 
 # Android
 *.apk

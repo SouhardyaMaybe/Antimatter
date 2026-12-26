@@ -1,0 +1,4 @@
+[bindings.kotlin]
+package_name = "me.shadow.antimatter.uniffi"
+cdylib_name = "antimatter"
+java_8_compatible = true

@@ -1,15 +1,19 @@
-use jni::{
-    objects::{JClass, JString},
-    sys::jstring,
-    JNIEnv,
-};
+//! Antimatter core library.
 
-/// Returns a greeting from the Rust core via JNI.
-#[no_mangle]
-pub extern "C" fn Java_me_shadow_antimatter_uniffi_AntimatterFFI_nativeHello(
-    env: JNIEnv,
-    _class: JClass,
-) -> jstring {
-    let result: JString = env.new_string("Hello from Antimatter").unwrap();
-    result.into_raw()
+uniffi::setup_scaffolding!();
+
+/// Returns the greeting shown by the Antimatter app.
+#[uniffi::export]
+pub fn hello() -> String {
+    "Hello from Antimatter".to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hello;
+
+    #[test]
+    fn hello_returns_expected_greeting() {
+        assert_eq!(hello(), "Hello from Antimatter");
+    }
 }

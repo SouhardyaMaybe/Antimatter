@@ -3,11 +3,16 @@ name = "antimatter"
 version = "0.1.0"
 edition = "2021"
 
-[dependencies]
-jni = "0.21"
-
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["lib", "cdylib"]
+
+[dependencies]
+uniffi = "0.33.0"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+required-features = ["uniffi/cli"]
 
 [profile.release]
 lto = true
