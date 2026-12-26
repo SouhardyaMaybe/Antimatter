@@ -2,19 +2,20 @@
 
 ## Phase 1: Skeleton (Gradle + Rust + UniFFI "hello", all workflows)
 
-**Status: in CI verification** (fixes for Compose UI, real UniFFI bindings and the emulator job just pushed; awaiting green run)
+**Status: CI verified** — run [51919116675](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/51919116675) on commit `1e4dbbe` passed all jobs (2026-12-26).
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| Gradle build system | Pending CI | AGP 9.5.3, Gradle 9.9.4, Kotlin 2.5.0 (built-in Kotlin), compileSdk 37.2 |
-| Rust core with UniFFI | Pending CI | `hello()` exported via `#[uniffi::export]`, `uniffi::setup_scaffolding!()` |
-| UniFFI Kotlin bindings | Pending CI | Generated in CI from built `libantimatter.so`; not committed |
-| MainActivity (Compose + Material 3) | Pending CI | `ComponentActivity` + `setContent`, Material 3 theme, shows `hello()` |
-| Debug APK build | Pending CI | APK artifact uploaded |
-| Android lint | Pending CI | `lintDebug` in `android-build` job |
-| APK contains arm64-v8a .so | Pending CI | Verified in build step |
-| Instrumented test | Pending CI | API 28 x86_64 emulator, Compose test checks "Hello from Antimatter" |
-| Rust fmt/clippy/test | Pending CI | `hello()` unit test added |
+| Gradle build system | CI verified | AGP 9.5.3, Gradle 9.9.4, Kotlin 2.5.0 (built-in Kotlin), compileSdk 37.2 |
+| Rust core with UniFFI | CI verified | `hello()` exported via `#[uniffi::export]`, `uniffi::setup_scaffolding!()`, unit test passes |
+| UniFFI Kotlin bindings | CI verified | Generated in CI from built `libantimatter.so`; not committed |
+| MainActivity (Compose + Material 3) | CI verified | `ComponentActivity` + `setContent`, Material 3 theme, shows `hello()` |
+| Debug APK build | CI verified | `antimatter-debug-apk` artifact (20 MB) |
+| Android lint | CI verified | `lintDebug` green (spec-mandated `targetSdk 28` check disabled explicitly) |
+| APK contains arm64-v8a .so | CI verified | `lib/arm64-v8a/libantimatter.so` verified in build step |
+| Instrumented test | CI verified | API 28 x86_64 emulator; `MainActivityTest.testRustTextAppears` 1 test, 0 failures, 0 skipped; asserts UI shows "Hello from Antimatter" from Rust via UniFFI |
+| Rust fmt/clippy/test | CI verified | `cargo fmt --check`, `clippy -D warnings`, 1 test passed |
+| Cargo.lock generation | CI verified | Generated and committed by workflow (`8ca90bd`); subsequent run reports up to date |
 
 **Not yet device-tested.** Needs testing on a real arm64 device.
 
