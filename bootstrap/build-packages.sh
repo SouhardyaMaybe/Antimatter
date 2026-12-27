@@ -43,16 +43,6 @@ if [[ "$resolved_prefix" != "/data/data/me.shadow.antimatter/files/usr" ]]; then
   exit 1
 fi
 
-# Apply Antimatter-local patches to the pinned upstream checkout. Patches are
-# committed under bootstrap/patches and included in the cache inputs hash.
-shopt -s nullglob
-for patch_file in /antimatter/bootstrap/patches/*.patch; do
-  echo "Applying local patch: $(basename "$patch_file")"
-  git apply --check "$patch_file"
-  git apply "$patch_file"
-done
-shopt -u nullglob
-
 echo "Building packages for me.shadow.antimatter (aarch64): $*"
 # -s: dependencies are already built in earlier tiers and present in the live
 #     prefix restored from cache; never download prebuilt binaries from the

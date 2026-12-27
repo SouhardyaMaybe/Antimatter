@@ -21,6 +21,17 @@ TP_DIR="$1"
 shift
 : "${IMAGE:?IMAGE must be set to the pinned builder image}"
 
+# Apply Antimatter-local patches to the pinned checkout on the host. The
+# restricted AppArmor profile allows the container to write only under
+# output/, so the checkout is effectively read-only inside the container.
+shopt -s nullglob
+for patch_file in "$PWD/bootstrap/patches"/*.patch; do
+  echo "Applying local patch: $(basename "$patch_file")"
+  git -C "$TP_DIR" apply --check "$patch_file"
+  git -C "$TP_DIR" apply "$patch_file"
+done
+shopt -u nullglob
+
 # Make sure the FUSE device exists on the runner (GitHub-hosted runners are
 # full VMs; the module is normally loaded already).
 if [[ ! -e /dev/fuse ]]; then
