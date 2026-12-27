@@ -400,11 +400,27 @@ jobs:
           find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
           df -h / /mnt 2>/dev/null || true
 
+      - name: Stage debs with artifact-safe names
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/bootstrap-debs-upload"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          for deb in ci-data/data/output/*.deb; do
+            base="$(basename "$deb")"
+            # Debian epoch versions put ':' in deb filenames; upload-artifact rejects it.
+            safe="${base//:/_}"
+            test ! -e "$STAGE/$safe" || { echo "duplicate staged deb name: $safe"; exit 1; }
+            cp -p "$deb" "$STAGE/$safe"
+          done
+          test -n "$(find "$STAGE" -maxdepth 1 -name '*.deb' -print -quit)"
+          echo "Staged $(find "$STAGE" -maxdepth 1 -name '*.deb' | wc -l) debs in $STAGE"
+
       - name: Upload built debs
         uses: actions/upload-artifact@v7.0.2
         with:
           name: bootstrap-debs
-          path: ci-data/data/output/*.deb
+          path: ${{ runner.temp }}/bootstrap-debs-upload/*.deb
           if-no-files-found: error
           retention-days: 7
 
