@@ -29,3 +29,7 @@ target/
 /dist/
 /termux-packages/
 /build-scratch/
+
+# Bootstrap assets fetched from the bootstrap release during CI
+/android/app/src/main/assets/bootstrap-aarch64.zip
+/android/app/src/main/assets/bootstrap-aarch64.zip.sha256

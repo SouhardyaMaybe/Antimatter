@@ -8,7 +8,7 @@
 | Bridge | UniFFI 0.33 | Streaming events as typed callbacks between Rust and Kotlin |
 | UI/Android | Kotlin, Jetpack Compose, Material 3, coroutines | App UI, no WebView for app UI |
 | Native build | cargo-ndk, arm64-v8a only, LTO, strip, panic=unwind | Native library for Android |
-| Userland | termux-packages for /data/data/me.shadow.antimatter/files/usr | Bash, coreutils, git, openssh, etc. |
+| Userland | termux-packages built from source for /data/data/me.shadow.antimatter/files/usr | Phase 2 minimal: bash, coreutils, git, curl, ca-certificates (+ dash, termux-licenses and deps) |
 
 ## Build Configuration
 
@@ -28,7 +28,13 @@
 1. **Rust checks** (`rust-checks` job): generates `Cargo.lock`, commits it when changed on `push` to `main`, runs `cargo fmt --check --all`, `cargo clippy --all-targets -- -D warnings`, `cargo test --all-targets`
 2. **Android debug build** (`android-build` job): builds `libantimatter.so` for arm64-v8a via cargo-ndk; copies it to `android/app/src/main/jniLibs/arm64-v8a/`; generates UniFFI Kotlin bindings from the built `.so` with `cargo run --features=uniffi/cli --bin uniffi-bindgen -- generate <so> --language kotlin --out-dir android/app/build/generated/uniffi/main/kotlin`; assembles debug APK; runs `lintDebug`; verifies APK contains `lib/arm64-v8a/libantimatter.so`; uploads APK artifact
 3. **Instrumented test** (`android-instrumented-test` job): builds `libantimatter.so` for x86_64 (test only), generates bindings from that `.so`, runs `connectedDebugAndroidTest` on an API 28 x86_64 emulator via `reactivecircus/android-emulator-runner` with `-Pantimatter.abis=x86_64`; `MainActivityTest` asserts the Compose UI shows the string returned by Rust
-4. **Release** (`release` job, tag `v*`): builds release `libantimatter.so` for arm64-v8a, generates bindings, assembles signed release APK, writes SHA-256 checksum, creates GitHub release. Requires signing secrets (not yet configured).
+4. **Bootstrap userland** (`.github/workflows/bootstrap.yml`):
+   - `plan`: checks out pinned `termux-packages` (`bootstrap/termux-packages.commit`), runs `bootstrap/resolve_packages.py` to compute the minimal dependency closure for app package `me.shadow.antimatter`, validate `bootstrap/tiers.txt`, and emit deb package names, tier package lists and `inputs_hash`.
+   - `tier1`-`tier4`: each job restores `ci-data` state from `actions/cache` (prefix, built markers, built debs), checks out pinned `termux-packages`, pulls the pinned `ghcr.io/termux/package-builder` image (digest in `bootstrap/builder-image.txt`), and runs `bootstrap/run-package-builder.sh`. The wrapper runs the container with `/dev/fuse`, `CAP_SYS_ADMIN`, upstream `scripts/profile.json` seccomp and the upstream restricted AppArmor profile (fuse-overlayfs mount only under `/home/builder/.termux-build/`). `bootstrap/build-packages.sh` installs `bootstrap/termuxrc.sh` (overrides app package/prefix to `me.shadow.antimatter`), validates `TERMUX_PREFIX`, and runs `./build-package.sh -s -a aarch64 -o /data/output <packages>` (no prebuilt binaries fetched, no prefix rewriting). Tiers: 1 base libraries, 2 bash + openssl, 3 coreutils + network libs + libcurl, 4 git.
+   - `assemble`: downloads the `bootstrap-debs` artifact, runs `bootstrap/assemble.py` (rejects unsafe entries/duplicates/special modes, requires all expected debs, scans every path/byte/symlink target for literal `com.termux`, writes deterministic `bootstrap-aarch64.zip` with `SYMLINKS.txt`/`PERMISSIONS.txt` plus `.sha256`), and publishes both as assets of the rolling prerelease tag `bootstrap` (`softprops/action-gh-release`, `overwrite_files`).
+   - `verify`: independently downloads the published assets from the release URL and runs `bootstrap/verify_bootstrap.py` (SHA-256 sidecar, zip integrity, metadata consistency, required files, AArch64 ELF headers, rewritten shebangs, no `com.termux` bytes).
+5. **Release** (`release` job, tag `v*`): fetches the published bootstrap assets, decodes the PKCS12 keystore from GitHub Secrets into `$RUNNER_TEMP/signing/` (`KEYSTORE_PATH`), builds arm64-v8a `libantimatter.so` and bindings, assembles the release APK signed via AGP injected signing properties (`android.injected.signing.store.file`, `store.type=PKCS12`, passwords, alias), removes the decoded keystore, verifies signature/certificate with `apksigner verify --print-certs`, checks the APK contains `lib/arm64-v8a/libantimatter.so` and the bootstrap assets, writes SHA-256 checksums, creates the GitHub release.
+6. **Bootstrap assets in app builds**: `build.yml` (debug APK + instrumented test jobs) and `release.yml` download `bootstrap-aarch64.zip` and `.sha256` from the `bootstrap` release into `android/app/src/main/assets/` (gitignored) and verify `sha256sum -c` before Gradle packages them into the APK.
 
 Generated bindings are never committed: they live under `android/app/build/generated/uniffi/` (ignored by git) and are only generated during CI builds.
 
@@ -36,10 +42,28 @@ Generated bindings are never committed: they live under `android/app/build/gener
 
 ```
 MainActivity (ComponentActivity + Compose Material 3)
-    └── me.shadow.antimatter.uniffi.hello()   [generated Kotlin binding, JNA]
-            └── UniFFI scaffolding in libantimatter.so   [Rust]
-                    └── "Hello from Antimatter"
+    ├── me.shadow.antimatter.uniffi.hello()   [generated Kotlin binding, JNA]
+    │       └── UniFFI scaffolding in libantimatter.so   [Rust]
+    │               └── "Hello from Antimatter"
+    └── AntimatterScreen
+            ├── runtime/Userland.kt           fixed paths, clean env, ABI check (arm64-v8a)
+            ├── runtime/BootstrapInstaller.kt verify SHA-256, stage files/usr.staging,
+            │                                 validate zip, Os.chmod/Os.symlink, atomic swap
+            │                                 via files/usr.old, smoke test, rollback, marker
+            │                                 files/bootstrap.sha256, progress + Retry
+            └── runtime/CommandRunner.kt      clean env, 30 s timeout, 64 KiB output cap
+                    └── runtime/CommandScreen temporary command input + output UI
 ```
+
+## Bootstrap Userland Runtime (Phase 2)
+
+- **Prefix**: `/data/data/me.shadow.antimatter/files/usr`; `HOME` `/data/data/me.shadow.antimatter/files/home`; `TMPDIR` `$PREFIX/tmp`; `SSL_CERT_FILE` `$PREFIX/etc/tls/cert.pem`.
+- **Archive**: `bootstrap-aarch64.zip` (assets in APK) contains prefix-relative regular files, `PERMISSIONS.txt` (`<4-digit octal> <path>`), `SYMLINKS.txt` (`<target>←<path>`), and nothing else. Its `.sha256` sidecar is verified by the app before extraction.
+- **Install**: extract into `files/usr.staging` (validating relative paths, sizes, metadata consistency, safe symlink targets), apply modes with `Os.chmod` and symlinks with `Os.symlink`, move any existing `files/usr` to `files/usr.old`, atomically move staging to `files/usr`, run the smoke test (`bash --noprofile --norc -c` with the clean env: `git --version`, `curl --version`, `ls --version`), then remove `usr.old` and write `files/bootstrap.sha256`; any failure removes the new prefix and restores `usr.old`. An interrupted swap is recovered on next launch, and the UI keeps a Retry button on failure.
+- **Already installed**: if `files/bootstrap.sha256` matches the bundled archive's SHA-256 and required files exist, the install is skipped on subsequent launches.
+- **Clean environment** for all userland commands: `HOME`, `PREFIX`, `PATH=$PREFIX/bin:/system/bin`, `TMPDIR`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE` only.
+- **ABI gating**: the installer and command screen are only used when `Build.SUPPORTED_ABIS` contains `arm64-v8a`. On the x86_64 CI emulator the app shows "Bootstrap userland requires arm64-v8a..." and never installs/executes userland binaries. Instrumented tests: `testRustTextAppears` (greeting) and `testUnsupportedAbiDegradesGracefully` (unsupported message; skipped on arm64 devices).
+- **Signing**: PKCS12 release keystore (generated with `openssl`, RSA 4096, alias `antimatter`, subject `CN=Antimatter Release, O=Antimatter, C=IN`) is stored base64 in GitHub Secrets outside the repo; `release.yml` decodes it to `$RUNNER_TEMP/signing/antimatter-release.p12`, sets `KEYSTORE_PATH`, signs with the `android.injected.signing.*` properties (including `store.type=PKCS12`), deletes the decoded keystore afterwards, and checks the signer certificate DN and SHA-256 digest with `apksigner`.
 
 ## Security
 

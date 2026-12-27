@@ -118,6 +118,18 @@ jobs:
           echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
           echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
 
+      - name: Fetch bootstrap userland for packaging
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/assets
+          base="https://github.com/${{ github.repository }}/releases/download/bootstrap"
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+            -o android/app/src/main/assets/bootstrap-aarch64.zip "$base/bootstrap-aarch64.zip"
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+            -o android/app/src/main/assets/bootstrap-aarch64.zip.sha256 "$base/bootstrap-aarch64.zip.sha256"
+          (cd android/app/src/main/assets && sha256sum -c bootstrap-aarch64.zip.sha256)
+          ls -lh android/app/src/main/assets
+
       - name: Build debug APK
         run: |
           "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace --console=plain
@@ -126,13 +138,16 @@ jobs:
         run: |
           "$GRADLE_HOME/bin/gradle" :android:app:lintDebug --no-daemon --stacktrace --console=plain
 
-      - name: Verify APK contains arm64-v8a native library
+      - name: Verify APK contains native library and bootstrap assets
         run: |
-          if ! unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep -q "lib/arm64-v8a/libantimatter.so"; then
-            echo "ERROR: APK does not contain lib/arm64-v8a/libantimatter.so"
-            unzip -l android/app/build/outputs/apk/debug/app-debug.apk | grep "lib/" || true
-            exit 1
-          fi
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          for required in "lib/arm64-v8a/libantimatter.so" "assets/bootstrap-aarch64.zip" "assets/bootstrap-aarch64.zip.sha256"; do
+            if ! unzip -l "$apk" | grep -q "$required"; then
+              echo "ERROR: APK does not contain $required"
+              unzip -l "$apk" | grep -E "lib/|assets/" || true
+              exit 1
+            fi
+          done
 
       - name: Upload debug APK artifact
         uses: actions/upload-artifact@v7.0.2
@@ -210,6 +225,18 @@ jobs:
           unzip -q /tmp/gradle.zip -d /tmp
           echo "GRADLE_HOME=/tmp/gradle-${GRADLE_VERSION}" >> "$GITHUB_ENV"
           echo "/tmp/gradle-${GRADLE_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch bootstrap userland for packaging
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/src/main/assets
+          base="https://github.com/${{ github.repository }}/releases/download/bootstrap"
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+            -o android/app/src/main/assets/bootstrap-aarch64.zip "$base/bootstrap-aarch64.zip"
+          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+            -o android/app/src/main/assets/bootstrap-aarch64.zip.sha256 "$base/bootstrap-aarch64.zip.sha256"
+          (cd android/app/src/main/assets && sha256sum -c bootstrap-aarch64.zip.sha256)
+          ls -lh android/app/src/main/assets
 
       - name: Enable KVM
         run: |
