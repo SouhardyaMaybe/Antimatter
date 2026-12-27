@@ -58,9 +58,13 @@ class MainActivity : ComponentActivity() {
 
 private sealed interface InstallState {
     data object Preparing : InstallState
-    data class Installing(val fraction: Float, val phase: String) : InstallState
-    data class Installed(val sha256: String) : InstallState
-    data class Failed(val message: String) : InstallState
+    data class Installing(
+        val fraction: Float,
+        val phase: String,
+        val upgrading: Boolean,
+    ) : InstallState
+    data class Installed(val sha256: String, val upgraded: Boolean) : InstallState
+    data class Failed(val message: String, val upgrading: Boolean) : InstallState
     data class Unsupported(val message: String) : InstallState
 }
 
@@ -96,16 +100,19 @@ private fun AntimatterScreen() {
             val installer = BootstrapInstaller(appContext)
             val existing = installer.checkInstalled()
             if (existing != null) {
-                BootstrapInstallResult.Success(existing.sha256)
+                existing
             } else {
-                installer.install { fraction, phase ->
-                    stateFlow.value = InstallState.Installing(fraction, phase)
+                val upgrading = installer.hasExistingUserland()
+                installer.install(upgrading = upgrading) { fraction, phase ->
+                    stateFlow.value = InstallState.Installing(fraction, phase, upgrading)
                 }
             }
         }
         stateFlow.value = when (outcome) {
-            is BootstrapInstallResult.Success -> InstallState.Installed(outcome.sha256)
-            is BootstrapInstallResult.Failure -> InstallState.Failed(outcome.message)
+            is BootstrapInstallResult.Success ->
+                InstallState.Installed(outcome.sha256, outcome.upgraded)
+            is BootstrapInstallResult.Failure ->
+                InstallState.Failed(outcome.message, outcome.upgrading)
         }
     }
 
@@ -153,7 +160,8 @@ private fun AntimatterScreen() {
 
             is InstallState.Failed -> {
                 Text(
-                    text = "Bootstrap install failed: ${current.message}",
+                    text = (if (current.upgrading) "Bootstrap update failed: " else "Bootstrap install failed: ") +
+                        current.message,
                     color = MaterialTheme.colorScheme.error,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
@@ -164,7 +172,8 @@ private fun AntimatterScreen() {
 
             is InstallState.Installed -> {
                 Text(
-                    text = "Userland ready (${current.sha256.take(12)}…)",
+                    text = (if (current.upgraded) "Userland upgraded (" else "Userland ready (") +
+                        "${current.sha256.take(12)}…)",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 Spacer(modifier = Modifier.height(12.dp))

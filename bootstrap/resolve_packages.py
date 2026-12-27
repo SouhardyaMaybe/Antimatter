@@ -26,7 +26,7 @@ from pathlib import Path
 APP_PACKAGE = "me.shadow.antimatter"
 PREFIX = f"/data/data/{APP_PACKAGE}/files/usr"
 ARCH = "aarch64"
-EXPECTED_TIERS = ("tier1", "tier2", "tier3", "tier4")
+EXPECTED_TIERS = tuple(f"tier{i}" for i in range(1, 12))
 
 # termux-tools installs com.termux-specific tooling and is not needed by the
 # minimal bootstrap; it is intentionally excluded from the dependency closure.
@@ -41,6 +41,8 @@ HASH_INPUTS = (
     "termuxrc.sh",
     "build-packages.sh",
     "resolve_packages.py",
+    "patches/bash-remove-termux-tools-dependency.patch",
+    "patches/openssh-sv-ssh-agent-remove-termux-path.patch",
 )
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9.+-]*$")

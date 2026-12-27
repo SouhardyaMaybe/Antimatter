@@ -6,6 +6,7 @@ on:
     paths:
       - 'bootstrap/**'
       - '.github/workflows/bootstrap.yml'
+      - '.github/workflows/bootstrap-tier.yml'
 
 permissions:
   contents: read
@@ -28,6 +29,13 @@ jobs:
       tier2_packages: ${{ steps.resolve.outputs.tier2_packages }}
       tier3_packages: ${{ steps.resolve.outputs.tier3_packages }}
       tier4_packages: ${{ steps.resolve.outputs.tier4_packages }}
+      tier5_packages: ${{ steps.resolve.outputs.tier5_packages }}
+      tier6_packages: ${{ steps.resolve.outputs.tier6_packages }}
+      tier7_packages: ${{ steps.resolve.outputs.tier7_packages }}
+      tier8_packages: ${{ steps.resolve.outputs.tier8_packages }}
+      tier9_packages: ${{ steps.resolve.outputs.tier9_packages }}
+      tier10_packages: ${{ steps.resolve.outputs.tier10_packages }}
+      tier11_packages: ${{ steps.resolve.outputs.tier11_packages }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -61,378 +69,180 @@ jobs:
           retention-days: 7
 
   tier1:
-    name: Build tier 1 (base libraries)
     needs: plan
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Use /mnt disk for Docker and scratch when available
-        run: |
-          set -euo pipefail
-          if mountpoint -q /mnt; then
-            cfg=/etc/docker/daemon.json
-            [ -s "$cfg" ] || echo '{}' | sudo tee "$cfg" >/dev/null
-            sudo systemctl stop docker.socket docker
-            sudo jq '. + {"data-root": "/mnt/docker"}' "$cfg" | sudo tee "$cfg.new" >/dev/null
-            sudo mv "$cfg.new" "$cfg"
-            sudo mkdir -p /mnt/docker
-            sudo systemctl start docker
-            echo "Docker data-root: $(docker info --format '{{.DockerRootDir}}')"
-            sudo mkdir -p /mnt/antimatter-scratch
-            sudo chown "$(id -u):$(id -g)" /mnt/antimatter-scratch
-            echo "SCRATCH_DIR=/mnt/antimatter-scratch" >> "$GITHUB_ENV"
-          else
-            mkdir -p "$RUNNER_TEMP/antimatter-scratch"
-            echo "SCRATCH_DIR=$RUNNER_TEMP/antimatter-scratch" >> "$GITHUB_ENV"
-          fi
-          df -h / /mnt 2>/dev/null || df -h /
-
-      - name: Restore bootstrap state
-        uses: actions/cache@v6.1.0
-        with:
-          path: ci-data
-          key: bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier1
-
-      - name: Checkout pinned termux-packages
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          set -euo pipefail
-          TP_DIR="$SCRATCH_DIR/termux-packages"
-          rm -rf "$TP_DIR"
-          git init -q "$TP_DIR"
-          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
-          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
-          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
-
-      - name: Pull pinned builder image
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-        run: docker pull "$IMAGE"
-
-      - name: Build tier 1 packages
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-          PACKAGES: ${{ needs.plan.outputs.tier1_packages }}
-        run: |
-          set -euo pipefail
-          read -r -a PKGS <<< "$PACKAGES"
-          bash bootstrap/run-package-builder.sh \
-            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
-
-      - name: Verify tier 1 outputs
-        env:
-          PACKAGES: ${{ needs.plan.outputs.tier1_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-          find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
-          df -h / /mnt 2>/dev/null || true
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier1
+      packages: ${{ needs.plan.outputs.tier1_packages }}
+      previous_packages: ''
+      previous_tier: ''
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
   tier2:
-    name: Build tier 2 (bash, openssl)
     needs: [plan, tier1]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Use /mnt disk for Docker and scratch when available
-        run: |
-          set -euo pipefail
-          if mountpoint -q /mnt; then
-            cfg=/etc/docker/daemon.json
-            [ -s "$cfg" ] || echo '{}' | sudo tee "$cfg" >/dev/null
-            sudo systemctl stop docker.socket docker
-            sudo jq '. + {"data-root": "/mnt/docker"}' "$cfg" | sudo tee "$cfg.new" >/dev/null
-            sudo mv "$cfg.new" "$cfg"
-            sudo mkdir -p /mnt/docker
-            sudo systemctl start docker
-            echo "Docker data-root: $(docker info --format '{{.DockerRootDir}}')"
-            sudo mkdir -p /mnt/antimatter-scratch
-            sudo chown "$(id -u):$(id -g)" /mnt/antimatter-scratch
-            echo "SCRATCH_DIR=/mnt/antimatter-scratch" >> "$GITHUB_ENV"
-          else
-            mkdir -p "$RUNNER_TEMP/antimatter-scratch"
-            echo "SCRATCH_DIR=$RUNNER_TEMP/antimatter-scratch" >> "$GITHUB_ENV"
-          fi
-          df -h / /mnt 2>/dev/null || df -h /
-
-      - name: Restore bootstrap state
-        uses: actions/cache@v6.1.0
-        with:
-          path: ci-data
-          key: bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier2
-          restore-keys: |
-            bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier1
-
-      - name: Checkout pinned termux-packages
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          set -euo pipefail
-          TP_DIR="$SCRATCH_DIR/termux-packages"
-          rm -rf "$TP_DIR"
-          git init -q "$TP_DIR"
-          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
-          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
-          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
-
-      - name: Pull pinned builder image
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-        run: docker pull "$IMAGE"
-
-      - name: Check previous tier state
-        env:
-          PREVIOUS_PACKAGES: ${{ needs.plan.outputs.tier1_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PREVIOUS_PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-
-      - name: Build tier 2 packages
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-          PACKAGES: ${{ needs.plan.outputs.tier2_packages }}
-        run: |
-          set -euo pipefail
-          read -r -a PKGS <<< "$PACKAGES"
-          bash bootstrap/run-package-builder.sh \
-            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
-
-      - name: Verify tier 2 outputs
-        env:
-          PACKAGES: ${{ needs.plan.outputs.tier2_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-          find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
-          df -h / /mnt 2>/dev/null || true
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier2
+      packages: ${{ needs.plan.outputs.tier2_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }}
+      previous_tier: tier1
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
   tier3:
-    name: Build tier 3 (coreutils, network libs)
     needs: [plan, tier2]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
-
-      - name: Use /mnt disk for Docker and scratch when available
-        run: |
-          set -euo pipefail
-          if mountpoint -q /mnt; then
-            cfg=/etc/docker/daemon.json
-            [ -s "$cfg" ] || echo '{}' | sudo tee "$cfg" >/dev/null
-            sudo systemctl stop docker.socket docker
-            sudo jq '. + {"data-root": "/mnt/docker"}' "$cfg" | sudo tee "$cfg.new" >/dev/null
-            sudo mv "$cfg.new" "$cfg"
-            sudo mkdir -p /mnt/docker
-            sudo systemctl start docker
-            echo "Docker data-root: $(docker info --format '{{.DockerRootDir}}')"
-            sudo mkdir -p /mnt/antimatter-scratch
-            sudo chown "$(id -u):$(id -g)" /mnt/antimatter-scratch
-            echo "SCRATCH_DIR=/mnt/antimatter-scratch" >> "$GITHUB_ENV"
-          else
-            mkdir -p "$RUNNER_TEMP/antimatter-scratch"
-            echo "SCRATCH_DIR=$RUNNER_TEMP/antimatter-scratch" >> "$GITHUB_ENV"
-          fi
-          df -h / /mnt 2>/dev/null || df -h /
-
-      - name: Restore bootstrap state
-        uses: actions/cache@v6.1.0
-        with:
-          path: ci-data
-          key: bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier3
-          restore-keys: |
-            bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier2
-
-      - name: Checkout pinned termux-packages
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          set -euo pipefail
-          TP_DIR="$SCRATCH_DIR/termux-packages"
-          rm -rf "$TP_DIR"
-          git init -q "$TP_DIR"
-          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
-          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
-          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
-
-      - name: Pull pinned builder image
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-        run: docker pull "$IMAGE"
-
-      - name: Check previous tier state
-        env:
-          PREVIOUS_PACKAGES: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PREVIOUS_PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-
-      - name: Build tier 3 packages
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-          PACKAGES: ${{ needs.plan.outputs.tier3_packages }}
-        run: |
-          set -euo pipefail
-          read -r -a PKGS <<< "$PACKAGES"
-          bash bootstrap/run-package-builder.sh \
-            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
-
-      - name: Verify tier 3 outputs
-        env:
-          PACKAGES: ${{ needs.plan.outputs.tier3_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-          find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
-          df -h / /mnt 2>/dev/null || true
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier3
+      packages: ${{ needs.plan.outputs.tier3_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }}
+      previous_tier: tier2
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 90
+      upload_debs: false
 
   tier4:
-    name: Build tier 4 (git)
     needs: [plan, tier3]
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier4
+      packages: ${{ needs.plan.outputs.tier4_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }}
+      previous_tier: tier3
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 90
+      upload_debs: false
 
-      - name: Use /mnt disk for Docker and scratch when available
-        run: |
-          set -euo pipefail
-          if mountpoint -q /mnt; then
-            cfg=/etc/docker/daemon.json
-            [ -s "$cfg" ] || echo '{}' | sudo tee "$cfg" >/dev/null
-            sudo systemctl stop docker.socket docker
-            sudo jq '. + {"data-root": "/mnt/docker"}' "$cfg" | sudo tee "$cfg.new" >/dev/null
-            sudo mv "$cfg.new" "$cfg"
-            sudo mkdir -p /mnt/docker
-            sudo systemctl start docker
-            echo "Docker data-root: $(docker info --format '{{.DockerRootDir}}')"
-            sudo mkdir -p /mnt/antimatter-scratch
-            sudo chown "$(id -u):$(id -g)" /mnt/antimatter-scratch
-            echo "SCRATCH_DIR=/mnt/antimatter-scratch" >> "$GITHUB_ENV"
-          else
-            mkdir -p "$RUNNER_TEMP/antimatter-scratch"
-            echo "SCRATCH_DIR=$RUNNER_TEMP/antimatter-scratch" >> "$GITHUB_ENV"
-          fi
-          df -h / /mnt 2>/dev/null || df -h /
+  tier5:
+    needs: [plan, tier4]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier5
+      packages: ${{ needs.plan.outputs.tier5_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }}
+      previous_tier: tier4
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 360
+      upload_debs: false
 
-      - name: Restore bootstrap state
-        uses: actions/cache@v6.1.0
-        with:
-          path: ci-data
-          key: bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier4
-          restore-keys: |
-            bootstrap-data-v1-${{ needs.plan.outputs.inputs_hash }}-tier3
+  tier6:
+    needs: [plan, tier5]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier6
+      packages: ${{ needs.plan.outputs.tier6_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }}
+      previous_tier: tier5
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
-      - name: Checkout pinned termux-packages
-        env:
-          COMMIT: ${{ needs.plan.outputs.commit }}
-        run: |
-          set -euo pipefail
-          TP_DIR="$SCRATCH_DIR/termux-packages"
-          rm -rf "$TP_DIR"
-          git init -q "$TP_DIR"
-          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
-          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
-          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
-          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
+  tier7:
+    needs: [plan, tier6]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier7
+      packages: ${{ needs.plan.outputs.tier7_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }} ${{ needs.plan.outputs.tier6_packages }}
+      previous_tier: tier6
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 360
+      upload_debs: false
 
-      - name: Pull pinned builder image
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-        run: docker pull "$IMAGE"
+  tier8:
+    needs: [plan, tier7]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier8
+      packages: ${{ needs.plan.outputs.tier8_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }} ${{ needs.plan.outputs.tier6_packages }} ${{ needs.plan.outputs.tier7_packages }}
+      previous_tier: tier7
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
-      - name: Check previous tier state
-        env:
-          PREVIOUS_PACKAGES: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PREVIOUS_PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
+  tier9:
+    needs: [plan, tier8]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier9
+      packages: ${{ needs.plan.outputs.tier9_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }} ${{ needs.plan.outputs.tier6_packages }} ${{ needs.plan.outputs.tier7_packages }} ${{ needs.plan.outputs.tier8_packages }}
+      previous_tier: tier8
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
-      - name: Build tier 4 packages
-        env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-          PACKAGES: ${{ needs.plan.outputs.tier4_packages }}
-        run: |
-          set -euo pipefail
-          read -r -a PKGS <<< "$PACKAGES"
-          bash bootstrap/run-package-builder.sh \
-            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
+  tier10:
+    needs: [plan, tier9]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier10
+      packages: ${{ needs.plan.outputs.tier10_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }} ${{ needs.plan.outputs.tier6_packages }} ${{ needs.plan.outputs.tier7_packages }} ${{ needs.plan.outputs.tier8_packages }} ${{ needs.plan.outputs.tier9_packages }}
+      previous_tier: tier9
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 120
+      upload_debs: false
 
-      - name: Verify tier 4 outputs
-        env:
-          PACKAGES: ${{ needs.plan.outputs.tier4_packages }}
-        run: |
-          set -euo pipefail
-          for pkg in $PACKAGES; do
-            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
-          done
-          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
-          find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
-          df -h / /mnt 2>/dev/null || true
-
-      - name: Stage debs with artifact-safe names
-        run: |
-          set -euo pipefail
-          STAGE="$RUNNER_TEMP/bootstrap-debs-upload"
-          rm -rf "$STAGE"
-          mkdir -p "$STAGE"
-          for deb in ci-data/data/output/*.deb; do
-            base="$(basename "$deb")"
-            # Debian epoch versions put ':' in deb filenames; upload-artifact rejects it.
-            safe="${base//:/_}"
-            test ! -e "$STAGE/$safe" || { echo "duplicate staged deb name: $safe"; exit 1; }
-            cp -p "$deb" "$STAGE/$safe"
-          done
-          test -n "$(find "$STAGE" -maxdepth 1 -name '*.deb' -print -quit)"
-          echo "Staged $(find "$STAGE" -maxdepth 1 -name '*.deb' | wc -l) debs in $STAGE"
-
-      - name: Upload built debs
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: bootstrap-debs
-          path: ${{ runner.temp }}/bootstrap-debs-upload/*.deb
-          if-no-files-found: error
-          retention-days: 7
+  tier11:
+    needs: [plan, tier10]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier11
+      packages: ${{ needs.plan.outputs.tier11_packages }}
+      previous_packages: ${{ needs.plan.outputs.tier1_packages }} ${{ needs.plan.outputs.tier2_packages }} ${{ needs.plan.outputs.tier3_packages }} ${{ needs.plan.outputs.tier4_packages }} ${{ needs.plan.outputs.tier5_packages }} ${{ needs.plan.outputs.tier6_packages }} ${{ needs.plan.outputs.tier7_packages }} ${{ needs.plan.outputs.tier8_packages }} ${{ needs.plan.outputs.tier9_packages }} ${{ needs.plan.outputs.tier10_packages }}
+      previous_tier: tier10
+      inputs_hash: ${{ needs.plan.outputs.inputs_hash }}
+      commit: ${{ needs.plan.outputs.commit }}
+      image: ${{ needs.plan.outputs.image }}
+      timeout_minutes: 90
+      upload_debs: true
 
   assemble:
-    name: Assemble and publish bootstrap archive
-    needs: [plan, tier4]
+    name: Assemble archive, build and sign APT repository
+    needs: [plan, tier11]
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      pages: write
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Ensure GnuPG is installed
+        run: |
+          set -euo pipefail
+          if ! command -v gpg >/dev/null 2>&1 || ! command -v gpgv >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends gnupg
+          fi
+          gpg --version | head -n 1
+          gpgv --version | head -n 1
 
       - name: Download built debs
         uses: actions/download-artifact@v8.0.2
@@ -449,8 +259,49 @@ jobs:
             --debs-dir ci-data/data/output \
             --expected-debs "$EXPECTED_DEBS" \
             --out-dir dist
-          ls -lh dist
+          ls -lh dist/bootstrap-aarch64.zip dist/bootstrap-aarch64.zip.sha256
           cat dist/bootstrap-aarch64.zip.sha256
+
+      - name: Build unsigned APT repository
+        env:
+          EXPECTED_DEBS: ${{ needs.plan.outputs.deb_names }}
+        run: |
+          set -euo pipefail
+          python3 bootstrap/build_apt_repo.py \
+            --debs-dir ci-data/data/output \
+            --expected-debs "$EXPECTED_DEBS" \
+            --out-dir dist/pages
+
+      - name: Sign APT repository
+        env:
+          APT_REPO_GPG_PRIVATE_KEY: ${{ secrets.APT_REPO_GPG_PRIVATE_KEY }}
+          APT_REPO_GPG_PASSPHRASE: ${{ secrets.APT_REPO_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          bash bootstrap/sign_apt_repo.sh dist/pages/apt
+
+      - name: Verify archive and APT repository locally
+        env:
+          EXPECTED_DEBS: ${{ needs.plan.outputs.deb_names }}
+        run: |
+          set -euo pipefail
+          python3 bootstrap/verify_bootstrap.py \
+            --zip dist/bootstrap-aarch64.zip \
+            --sha256 dist/bootstrap-aarch64.zip.sha256 \
+            --expected-debs "$EXPECTED_DEBS"
+          python3 bootstrap/verify_apt_repo.py \
+            --repo-dir dist/pages/apt \
+            --expected-debs "$EXPECTED_DEBS" \
+            --keyring bootstrap/apt/antimatter-archive-keyring.gpg \
+            --work-dir "$RUNNER_TEMP/apt-verify-local"
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v5.0.1
+        with:
+          path: dist/pages
 
       - name: Publish bootstrap release assets
         uses: softprops/action-gh-release@v3.1.1
@@ -458,12 +309,13 @@ jobs:
           tag_name: bootstrap
           name: Bootstrap userland (aarch64)
           body: |
-            Rolling prerelease with the minimal Phase 2 bootstrap userland for Antimatter (aarch64),
+            Rolling prerelease with the Phase 2 bootstrap userland for Antimatter (aarch64),
             built from source for `me.shadow.antimatter` with no prefix rewriting of prebuilt binaries.
 
             - termux-packages commit: `${{ needs.plan.outputs.commit }}`
             - builder image: `${{ needs.plan.outputs.image }}`
             - inputs hash: `${{ needs.plan.outputs.inputs_hash }}`
+            - signed APT repository: https://souhardyamaybe.github.io/Antimatter/apt
             - assets: `bootstrap-aarch64.zip` and `bootstrap-aarch64.zip.sha256`
           prerelease: true
           overwrite_files: true
@@ -473,22 +325,46 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  verify:
-    name: Verify published bootstrap asset
+  deploy-pages:
+    name: Deploy APT repository to GitHub Pages
     needs: [plan, assemble]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy GitHub Pages site
+        id: deployment
+        uses: actions/deploy-pages@v5.0.1
+
+  verify:
+    name: Verify published asset and live APT repository
+    needs: [plan, assemble, deploy-pages]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Ensure GnuPG verification tools are installed
+        run: |
+          set -euo pipefail
+          if ! command -v gpgv >/dev/null 2>&1; then
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq --no-install-recommends gnupg
+          fi
+          gpgv --version | head -n 1
 
       - name: Download published release assets
         run: |
           set -euo pipefail
           mkdir -p dist
           base="https://github.com/${{ github.repository }}/releases/download/bootstrap"
-          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+          curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors \
             -o dist/bootstrap-aarch64.zip "$base/bootstrap-aarch64.zip"
-          curl -fsSL --retry 6 --retry-delay 5 --retry-all-errors \
+          curl -fsSL --retry 10 --retry-delay 5 --retry-all-errors \
             -o dist/bootstrap-aarch64.zip.sha256 "$base/bootstrap-aarch64.zip.sha256"
           ls -lh dist
 
@@ -500,3 +376,14 @@ jobs:
             --zip dist/bootstrap-aarch64.zip \
             --sha256 dist/bootstrap-aarch64.zip.sha256 \
             --expected-debs "$EXPECTED_DEBS"
+
+      - name: Verify live signed APT repository and all debs
+        env:
+          EXPECTED_DEBS: ${{ needs.plan.outputs.deb_names }}
+        run: |
+          set -euo pipefail
+          python3 bootstrap/verify_apt_repo.py \
+            --base-url "https://souhardyamaybe.github.io/Antimatter/apt" \
+            --expected-debs "$EXPECTED_DEBS" \
+            --keyring bootstrap/apt/antimatter-archive-keyring.gpg \
+            --work-dir "$RUNNER_TEMP/apt-verify-live"

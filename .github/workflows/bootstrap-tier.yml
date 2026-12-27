@@ -1,0 +1,164 @@
+name: Bootstrap tier (reusable)
+
+on:
+  workflow_call:
+    inputs:
+      tier:
+        required: true
+        type: string
+      packages:
+        required: true
+        type: string
+      previous_packages:
+        required: false
+        type: string
+        default: ''
+      previous_tier:
+        required: false
+        type: string
+        default: ''
+      inputs_hash:
+        required: true
+        type: string
+      commit:
+        required: true
+        type: string
+      image:
+        required: true
+        type: string
+      timeout_minutes:
+        required: false
+        type: number
+        default: 90
+      upload_debs:
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-tier:
+    name: Build ${{ inputs.tier }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Use /mnt disk for Docker and scratch when available
+        run: |
+          set -euo pipefail
+          if mountpoint -q /mnt; then
+            cfg=/etc/docker/daemon.json
+            [ -s "$cfg" ] || echo '{}' | sudo tee "$cfg" >/dev/null
+            sudo systemctl stop docker.socket docker
+            sudo jq '. + {"data-root": "/mnt/docker"}' "$cfg" | sudo tee "$cfg.new" >/dev/null
+            sudo mv "$cfg.new" "$cfg"
+            sudo mkdir -p /mnt/docker
+            sudo systemctl start docker
+            echo "Docker data-root: $(docker info --format '{{.DockerRootDir}}')"
+            sudo mkdir -p /mnt/antimatter-scratch
+            sudo chown "$(id -u):$(id -g)" /mnt/antimatter-scratch
+            echo "SCRATCH_DIR=/mnt/antimatter-scratch" >> "$GITHUB_ENV"
+          else
+            mkdir -p "$RUNNER_TEMP/antimatter-scratch"
+            echo "SCRATCH_DIR=$RUNNER_TEMP/antimatter-scratch" >> "$GITHUB_ENV"
+          fi
+          df -h / /mnt 2>/dev/null || df -h /
+
+      - name: Restore bootstrap state from previous tier
+        if: inputs.previous_tier != ''
+        uses: actions/cache@v6.1.0
+        with:
+          path: ci-data
+          key: bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
+          restore-keys: |
+            bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.previous_tier }}-state
+
+      - name: Restore bootstrap state (first tier)
+        if: inputs.previous_tier == ''
+        uses: actions/cache@v6.1.0
+        with:
+          path: ci-data
+          key: bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
+
+      - name: Checkout pinned termux-packages
+        env:
+          COMMIT: ${{ inputs.commit }}
+        run: |
+          set -euo pipefail
+          TP_DIR="$SCRATCH_DIR/termux-packages"
+          rm -rf "$TP_DIR"
+          git init -q "$TP_DIR"
+          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
+          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
+          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
+
+      - name: Pull pinned builder image
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: docker pull "$IMAGE"
+
+      - name: Check previous tier state
+        if: inputs.previous_packages != ''
+        env:
+          PREVIOUS_PACKAGES: ${{ inputs.previous_packages }}
+        run: |
+          set -euo pipefail
+          for pkg in $PREVIOUS_PACKAGES; do
+            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
+          done
+          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
+
+      - name: Build tier packages
+        env:
+          IMAGE: ${{ inputs.image }}
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          read -r -a PKGS <<< "$PACKAGES"
+          test "${#PKGS[@]}" -gt 0
+          bash bootstrap/run-package-builder.sh \
+            "$SCRATCH_DIR/termux-packages" "${PKGS[@]}"
+
+      - name: Verify tier outputs
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          for pkg in $PACKAGES; do
+            test -s "ci-data/data/data/.built-packages/$pkg" || { echo "missing built marker for $pkg"; exit 1; }
+          done
+          test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
+          echo "Built markers verified for: $PACKAGES"
+          find ci-data/data/output -maxdepth 1 -name '*.deb' -printf '%f\n' | sort
+          df -h / /mnt 2>/dev/null || true
+
+      - name: Stage debs with artifact-safe names
+        if: inputs.upload_debs
+        run: |
+          set -euo pipefail
+          STAGE="$RUNNER_TEMP/bootstrap-debs-upload"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          for deb in ci-data/data/output/*.deb; do
+            base="$(basename "$deb")"
+            # Debian epoch versions put ':' in deb filenames; upload-artifact rejects it.
+            safe="${base//:/_}"
+            test ! -e "$STAGE/$safe" || { echo "duplicate staged deb name: $safe"; exit 1; }
+            cp -p "$deb" "$STAGE/$safe"
+          done
+          test -n "$(find "$STAGE" -maxdepth 1 -name '*.deb' -print -quit)"
+          echo "Staged $(find "$STAGE" -maxdepth 1 -name '*.deb' | wc -l) debs in $STAGE"
+
+      - name: Upload built debs
+        if: inputs.upload_debs
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bootstrap-debs
+          path: ${{ runner.temp }}/bootstrap-debs-upload/*.deb
+          if-no-files-found: error
+          retention-days: 7

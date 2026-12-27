@@ -20,8 +20,15 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 sealed interface BootstrapInstallResult {
-    data class Success(val sha256: String) : BootstrapInstallResult
-    data class Failure(val message: String) : BootstrapInstallResult
+    data class Success(
+        val sha256: String,
+        val upgraded: Boolean = false,
+    ) : BootstrapInstallResult
+
+    data class Failure(
+        val message: String,
+        val upgrading: Boolean = false,
+    ) : BootstrapInstallResult
 }
 
 /**
@@ -43,10 +50,8 @@ class BootstrapInstaller(private val context: Context) {
             if (!marker.isFile) return null
             val recorded = marker.readText(StandardCharsets.UTF_8).trim().lowercase()
             if (recorded != expected) return null
-            if (!File("${Userland.PREFIX_BIN}/bash").isFile) return null
-            if (!File("${Userland.PREFIX_BIN}/sh").exists()) return null
-            if (!File(Userland.SSL_CERT_FILE).isFile) return null
             ensureRuntimeDirs()
+            if (!requiredRuntimePathsPresent()) return null
             BootstrapInstallResult.Success(expected)
         } catch (_: Exception) {
             null
@@ -54,10 +59,24 @@ class BootstrapInstaller(private val context: Context) {
     }
 
     /**
-     * Verifies, extracts and installs the userland. Blocking; call from an IO
-     * dispatcher. [onProgress] receives a fraction in 0..1 and a phase label.
+     * True when a previous prefix or install marker exists. Used to distinguish
+     * an in-place userland upgrade (which preserves files/home) from a fresh
+     * first-run install for progress wording.
      */
-    fun install(onProgress: (Float, String) -> Unit): BootstrapInstallResult {
+    fun hasExistingUserland(): Boolean {
+        if (File(Userland.MARKER_PATH).isFile) return true
+        return Files.exists(Userland.prefixDir().toPath(), LinkOption.NOFOLLOW_LINKS)
+    }
+
+    /**
+     * Verifies, extracts and installs (or upgrades) the userland. Blocking;
+     * call from an IO dispatcher. [onProgress] receives a fraction in 0..1 and
+     * a phase label. files/home and projects are never touched by the swap.
+     */
+    fun install(
+        upgrading: Boolean = false,
+        onProgress: (Float, String) -> Unit,
+    ): BootstrapInstallResult {
         if (!Userland.isSupportedAbi()) {
             return BootstrapInstallResult.Failure(
                 "Unsupported ABI: bootstrap userland requires ${Userland.REQUIRED_ABI}"
@@ -75,7 +94,10 @@ class BootstrapInstaller(private val context: Context) {
             if (!filesDir.exists() && !filesDir.mkdirs()) {
                 throw IOException("Cannot create ${filesDir.absolutePath}")
             }
-            onProgress(0.02f, "Checking bundled archive")
+            onProgress(
+                0.02f,
+                if (upgrading) "Preparing userland upgrade" else "Checking bundled archive",
+            )
             val expectedSha = readExpectedSha256()
 
             // Recover if a previous attempt was interrupted between swap steps.
@@ -101,13 +123,13 @@ class BootstrapInstaller(private val context: Context) {
             stagingExists = true
             val extracted = extractArchive(tempZip, stagingDir, onProgress)
 
-            onProgress(0.66f, "Applying permissions")
+            onProgress(0.66f, "Applying permissions and directories")
             applyPermissionsAndSymlinks(stagingDir, extracted)
 
             ensureDirectory0700(File(stagingDir, "tmp"))
             ensureDirectory0700(Userland.homeDir())
 
-            onProgress(0.78f, "Installing userland")
+            onProgress(0.78f, if (upgrading) "Upgrading userland" else "Installing userland")
             deleteTree(oldDir)
             var backedUp = false
             if (Files.exists(prefixDir.toPath(), LinkOption.NOFOLLOW_LINKS)) {
@@ -140,14 +162,14 @@ class BootstrapInstaller(private val context: Context) {
 
             deleteTree(oldDir)
             writeMarker(expectedSha)
-            onProgress(1.0f, "Userland ready")
-            return BootstrapInstallResult.Success(expectedSha)
+            onProgress(1.0f, if (upgrading) "Userland upgraded" else "Userland ready")
+            return BootstrapInstallResult.Success(expectedSha, upgraded = upgrading)
         } catch (e: Exception) {
             if (stagingExists) {
                 runCatching { deleteTree(stagingDir) }
             }
             val message = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName
-            return BootstrapInstallResult.Failure(message)
+            return BootstrapInstallResult.Failure(message, upgrading = upgrading)
         } finally {
             tempZip.delete()
         }
@@ -265,9 +287,17 @@ class BootstrapInstaller(private val context: Context) {
             ?: throw IOException("Archive is missing PERMISSIONS.txt")
         val symlinksText = metadata["SYMLINKS.txt"]
             ?: throw IOException("Archive is missing SYMLINKS.txt")
+        val directoriesText = metadata["DIRECTORIES.txt"]
+            ?: throw IOException("Archive is missing DIRECTORIES.txt")
         val permissions = parsePermissions(permissionsText, files)
         val symlinks = parseSymlinks(symlinksText, files)
-        return ExtractedArchive(files = files, permissions = permissions, symlinks = symlinks)
+        val directories = parseDirectories(directoriesText, files, symlinks)
+        return ExtractedArchive(
+            files = files,
+            permissions = permissions,
+            symlinks = symlinks,
+            directories = directories,
+        )
     }
 
     private fun parsePermissions(text: String, extractedFiles: Set<String>): Map<String, Int> {
@@ -324,16 +354,64 @@ class BootstrapInstaller(private val context: Context) {
         return links
     }
 
+    private fun parseDirectories(
+        text: String,
+        extractedFiles: Set<String>,
+        symlinks: Map<String, String>,
+    ): Set<String> {
+        val directories = LinkedHashSet<String>()
+        for (raw in text.split('\n')) {
+            val line = raw.trimEnd('\r')
+            if (line.isEmpty()) continue
+            validateRelativePath(line)
+            if (line in extractedFiles) {
+                throw IOException("DIRECTORIES.txt collides with regular file: $line")
+            }
+            if (line in symlinks) {
+                throw IOException("DIRECTORIES.txt collides with symlink: $line")
+            }
+            if (!directories.add(line)) {
+                throw IOException("Duplicate DIRECTORIES.txt entry: $line")
+            }
+        }
+        if (directories.isEmpty()) {
+            throw IOException("DIRECTORIES.txt is empty")
+        }
+        for (directory in directories) {
+            var parent = directory.substringBeforeLast('/', "")
+            while (parent.isNotEmpty()) {
+                if (parent in extractedFiles) {
+                    throw IOException("Directory $directory is nested under file $parent")
+                }
+                if (parent !in directories) {
+                    throw IOException("DIRECTORIES.txt is missing parent directory: $parent")
+                }
+                parent = parent.substringBeforeLast('/', "")
+            }
+        }
+        return directories
+    }
+
     private fun applyPermissionsAndSymlinks(root: File, extracted: ExtractedArchive) {
-        for (required in REQUIRED_FILES) {
-            if (required !in extracted.permissions) {
+        for (required in REQUIRED_PATHS) {
+            if (required !in extracted.permissions && required !in extracted.symlinks) {
                 throw IOException("Archive is missing required file: $required")
+            }
+        }
+        for (required in REQUIRED_DIRECTORIES) {
+            if (required !in extracted.directories) {
+                throw IOException("Archive is missing required directory: $required")
             }
         }
         val shTarget = extracted.symlinks["bin/sh"]
             ?: throw IOException("Archive is missing required symlink: bin/sh")
         if (shTarget != "dash" && shTarget != "${Userland.PREFIX_BIN}/dash") {
             throw IOException("Unexpected bin/sh target: $shTarget")
+        }
+
+        for (directory in extracted.directories) {
+            validateRelativePath(directory)
+            ensureDirectories(root, directory)
         }
 
         for ((path, mode) in extracted.permissions) {
@@ -384,7 +462,31 @@ class BootstrapInstaller(private val context: Context) {
     }
 
     private fun runSmokeTest(): String? {
-        val script = "printf 'antimatter-smoke\\n'; git --version; curl --version; ls --version"
+        val script = listOf(
+            "set -e",
+            "printf 'antimatter-smoke\\n'",
+            "git --version",
+            "curl --version",
+            "ls --version",
+            "node -e 'console.log(\"node-ok\")'",
+            "python3 -c 'print(\"python-ok\")'",
+            "ssh -V",
+            "rg --version",
+            "make --version",
+            "tar --version",
+            "unzip -v",
+            "grep --version",
+            "sed --version",
+            "gawk --version",
+            "find --version",
+            "apt --version",
+            "apt-get --version",
+            "dpkg --version",
+            "test -d \"${Userland.PREFIX}/etc/tls/certs\"",
+            "test -d \"${Userland.PREFIX}/etc/tls-3/certs\"",
+            "test -f \"${Userland.PREFIX}/etc/apt/sources.list\"",
+            "test -f \"${Userland.PREFIX}/var/lib/dpkg/status\"",
+        ).joinToString("\n")
         return try {
             val result = CommandRunner.run(
                 command = listOf(
@@ -396,16 +498,31 @@ class BootstrapInstaller(private val context: Context) {
                 ),
                 environment = Userland.cleanEnvironment(),
                 workingDirectory = Userland.homeDir(),
-                timeoutMs = 30_000L,
+                timeoutMs = 60_000L,
             )
             when {
                 result.timedOut -> "timed out"
                 result.exitCode != 0 ->
                     "exit code ${result.exitCode}: ${result.output.take(500)}"
-                !result.output.contains("antimatter-smoke") ||
-                    !result.output.contains("git version") ||
-                    !result.output.contains("curl ") ||
-                    !result.output.contains("coreutils") ->
+                listOf(
+                    "antimatter-smoke",
+                    "git version",
+                    "curl ",
+                    "coreutils",
+                    "node-ok",
+                    "python-ok",
+                    "OpenSSH",
+                    "ripgrep",
+                    "GNU Make",
+                    "GNU tar",
+                    "UnZip",
+                    "GNU grep",
+                    "GNU sed",
+                    "GNU Awk",
+                    "findutils",
+                    "apt ",
+                    "dpkg",
+                ).any { !result.output.contains(it) } ->
                     "unexpected output: ${result.output.take(500)}"
                 else -> null
             }
@@ -428,8 +545,18 @@ class BootstrapInstaller(private val context: Context) {
 
     private fun ensureRuntimeDirs() {
         ensureDirectory0700(Userland.filesDir())
+        ensureDirectory0700(Userland.prefixDir())
         ensureDirectory0700(Userland.homeDir())
-        ensureDirectory0700(Userland.tmpDir())
+        for (relative in REQUIRED_DIRECTORIES) {
+            ensureDirectory0700(File(Userland.PREFIX, relative))
+        }
+    }
+
+    private fun requiredRuntimePathsPresent(): Boolean {
+        for (required in REQUIRED_PATHS) {
+            if (!File(Userland.PREFIX, required).exists()) return false
+        }
+        return true
     }
 
     private fun ensureDirectory0700(dir: File) {
@@ -511,6 +638,7 @@ class BootstrapInstaller(private val context: Context) {
         val files: Set<String>,
         val permissions: Map<String, Int>,
         val symlinks: Map<String, String>,
+        val directories: Set<String>,
     )
 
     companion object {
@@ -518,15 +646,66 @@ class BootstrapInstaller(private val context: Context) {
         private const val MAX_ENTRY_BYTES = 128L * 1024 * 1024
         private const val MAX_TOTAL_BYTES = 512L * 1024 * 1024
         private const val MAX_METADATA_BYTES = 16L * 1024 * 1024
-        private val METADATA_FILES = setOf("PERMISSIONS.txt", "SYMLINKS.txt")
-        private val REQUIRED_FILES = setOf(
+        private val METADATA_FILES = setOf("PERMISSIONS.txt", "SYMLINKS.txt", "DIRECTORIES.txt")
+        private val REQUIRED_PATHS = setOf(
             "bin/bash",
             "bin/coreutils",
             "bin/curl",
             "bin/dash",
             "bin/git",
+            "bin/node",
+            "bin/python",
+            "bin/python3",
+            "bin/ssh",
+            "bin/rg",
+            "bin/make",
+            "bin/tar",
+            "bin/unzip",
+            "bin/grep",
+            "bin/sed",
+            "bin/gawk",
+            "bin/find",
+            "bin/apt",
+            "bin/apt-get",
+            "bin/dpkg",
+            "bin/dpkg-deb",
             "etc/tls/cert.pem",
             "share/LICENSES/GPL-3.0.txt",
+            "etc/apt/sources.list",
+            "etc/apt/trusted.gpg.d/antimatter-archive-keyring.gpg",
+            "var/lib/dpkg/status",
+            "var/lib/dpkg/available",
+            "var/lib/dpkg/info/apt.list",
+            "var/lib/dpkg/info/dpkg.list",
+        )
+        private val REQUIRED_DIRECTORIES = setOf(
+            "etc/alternatives",
+            "etc/apt",
+            "etc/apt/apt.conf.d",
+            "etc/apt/preferences.d",
+            "etc/apt/sources.list.d",
+            "etc/apt/trusted.gpg.d",
+            "etc/ssh",
+            "etc/tls/certs",
+            "tmp",
+            "var/cache/apt",
+            "var/cache/apt/archives",
+            "var/cache/apt/archives/partial",
+            "var/empty",
+            "var/lib/apt",
+            "var/lib/apt/lists",
+            "var/lib/apt/lists/partial",
+            "var/lib/apt/mirrors",
+            "var/lib/apt/mirrors/partial",
+            "var/lib/apt/periodic",
+            "var/lib/dpkg",
+            "var/lib/dpkg/alternatives",
+            "var/lib/dpkg/info",
+            "var/lib/dpkg/triggers",
+            "var/lib/dpkg/updates",
+            "var/log",
+            "var/log/apt",
+            "var/run",
         )
         private val SHA256_RE = Regex("^[0-9a-f]{64}$")
         private val PERMISSIONS_LINE = Regex("^([0-7]{4}) (.+)$")

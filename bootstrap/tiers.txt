@@ -1,11 +1,27 @@
 # Build tiers, in build order (one tier per line, "tierN: pkg pkg ...").
-# Resolution must produce exactly the packages below in each tier, and every
+# Resolution must produce exactly the main packages below, and every
 # dependency must already be built earlier in the concatenated order.
+# Subpackages (bzip2, curl, gpgv, libxml2-utils, ncurses-ui-libs,
+# openssh-sftp-server, xsltproc, xz-utils) are emitted with their parent deb.
 # Tier 1: foundation libraries and platform-independent packages
-tier1: brotli ca-certificates dash libandroid-support libc++ libexpat libgmp libiconv liblzma libnghttp2 libnghttp3 ncurses pcre2 less libandroid-selinux readline zlib termux-licenses openssl3 zstd
-# Tier 2: shells and TLS
-tier2: bash openssl
-# Tier 3: coreutils and network libraries
-tier3: coreutils libngtcp2 libssh2 libcurl
-# Tier 4: git
-tier4: git
+tier1: attr brotli ca-certificates dash gzip libandroid-glob libandroid-posix-semaphore libandroid-support libbz2 libc++ libevent libexpat libffi libgpg-error libiconv liblz4 liblzma libmd libnghttp2 libnghttp3 libnpth libtasn1 make ncurses pcre2 resolv-conf sed termux-keyring termux-licenses xxhash zlib
+# Tier 2: build tools, compression and leaf utilities
+tier2: c-ares diffutils doxygen findutils grep less libacl libandroid-selinux libassuan libdb libedit libgcrypt libgmp libicu libksba libresolv-wrapper libunistring openssl3 readline ripgrep swig tcl unzip zstd
+# Tier 3: shells, crypto, database and tar
+tier3: bash gdbm libidn2 libmpfr libnettle libsqlite openssl pinentry tar
+# Tier 4: coreutils, network/auth libraries and completion
+tier4: bash-completion coreutils gawk krb5 ldns libcrypt libngtcp2 libssh2 termux-auth
+# Tier 5: Node.js LTS (long build; isolated so it can use a long timeout)
+tier5: nodejs-lts
+# Tier 6: package managers, HTTP and SSH base
+tier6: dpkg libcurl openssh p11-kit
+# Tier 7: Python (long build; isolated so it can use a long timeout)
+tier7: python
+# Tier 8: Git and XML/TLS libraries
+tier8: git libunbound libxml2
+# Tier 9: XML tooling and GnuTLS
+tier9: docbook-xml libgnutls libxslt
+# Tier 10: DocBook XSL and GnuPG
+tier10: docbook-xsl gnupg
+# Tier 11: apt
+tier11: apt

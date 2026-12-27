@@ -1,7 +1,8 @@
-# Minimal Phase 2 bootstrap roots (one package or subpackage name per line).
-# Only these packages and their runtime dependencies are built into the
-# bootstrap archive. curl is a subpackage of libcurl; dash provides /bin/sh;
-# termux-licenses provides the license texts referenced by other packages.
+# Phase 2 bootstrap roots (one package or subpackage name per line).
+# Only these packages and their runtime/build dependencies are built into the
+# bootstrap archive. curl is a subpackage of libcurl; bash-completion,
+# gpgv, libxml2-utils, ncurses-ui-libs, openssh-sftp-server, xsltproc,
+# xz-utils and bzip2 are subpackages of included main packages.
 bash
 coreutils
 git
@@ -9,3 +10,16 @@ ca-certificates
 curl
 dash
 termux-licenses
+nodejs-lts
+python
+openssh
+ripgrep
+make
+tar
+unzip
+grep
+sed
+gawk
+findutils
+apt
+dpkg
