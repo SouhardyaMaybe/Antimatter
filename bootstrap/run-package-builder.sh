@@ -61,7 +61,12 @@ else
   echo "WARNING: AppArmor is unavailable; using Docker's default profile" >&2
 fi
 
-mkdir -p ci-data
+# Host paths used by .github/workflows/bootstrap.yml are relative to
+# ci-data/data, which is mounted at /data inside the container:
+#   container /data/data/.built-packages            -> ci-data/data/data/.built-packages
+#   container /data/data/me.shadow.antimatter/...   -> ci-data/data/data/me.shadow.antimatter/...
+#   container /data/output                          -> ci-data/data/output
+mkdir -p ci-data/data
 
 echo "Running builder image: $IMAGE"
 echo "Packages: $*"
@@ -73,6 +78,6 @@ docker run --rm --init \
   "${DOCKER_SECURITY_OPTS[@]}" \
   -v "$PWD:/antimatter:ro" \
   -v "$TP_DIR:/home/builder/termux-packages" \
-  -v "$PWD/ci-data:/data" \
+  -v "$PWD/ci-data/data:/data" \
   "$IMAGE" \
   bash /antimatter/bootstrap/build-packages.sh "$@"
