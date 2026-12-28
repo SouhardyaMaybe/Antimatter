@@ -1,81 +1,79 @@
 package me.shadow.antimatter.terminal
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.view.KeyEvent as AndroidKeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.isCtrlPressed
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.key.utf16CodePoint
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.shadow.antimatter.uniffi.TerminalRun
 import me.shadow.antimatter.uniffi.TerminalSnapshot
+import kotlin.math.abs
+import kotlin.math.sqrt
 
 private const val ATTR_BOLD = 1
 private const val ATTR_ITALIC = 2
@@ -83,25 +81,56 @@ private const val ATTR_UNDERLINE = 4
 private const val ATTR_DIM = 8
 private const val ATTR_CURSOR = 16
 
-private const val INPUT_SENTINEL = "\u200B"
-private const val FONT_SIZE_SP = 12
-private const val LINE_HEIGHT_SP = 16
+private const val DEFAULT_FONT_SIZE_SP = 13f
+private const val MIN_FONT_SIZE_SP = 8f
+private const val MAX_FONT_SIZE_SP = 28f
 private const val CHAR_WIDTH_RATIO = 0.6f
+private const val LINE_HEIGHT_RATIO = 1.35f
 private const val POLL_INTERVAL_MS = 80L
 
-private val TerminalBackground = Color(0xFF101010)
+private val TerminalBackground = Color.Black
 private val TerminalDefaultForeground = Color(0xFFE0E0E0)
+private val KeyRowBackground = Color(0xFF181818)
+private val KeySelectedBackground = Color(0xFF352747)
+private val DrawerBackground = Color(0xFF151515)
+private val DrawerCardBackground = Color(0xFF202020)
+private val DrawerSelectedCardBackground = Color(0xFF2D2438)
 
-private val TerminalTextStyle = TextStyle(
-    fontFamily = FontFamily.Monospace,
-    fontSize = FONT_SIZE_SP.sp,
-    lineHeight = LINE_HEIGHT_SP.sp,
-    color = TerminalDefaultForeground,
+private enum class ModifierKey { CTRL, ALT }
+
+private data class KeySpec(
+    val label: String,
+    val key: TerminalInput.Key? = null,
+    val modifier: ModifierKey? = null,
+)
+
+private val RowOneKeys = listOf(
+    KeySpec("ESC", TerminalInput.Key.ESC),
+    KeySpec("/", TerminalInput.Key.SLASH),
+    KeySpec("-", TerminalInput.Key.DASH),
+    KeySpec("HOME", TerminalInput.Key.HOME),
+    KeySpec("UP", TerminalInput.Key.UP),
+    KeySpec("END", TerminalInput.Key.END),
+    KeySpec("PGUP", TerminalInput.Key.PGUP),
+)
+
+private val RowTwoKeys = listOf(
+    KeySpec("TAB", TerminalInput.Key.TAB),
+    KeySpec("CTRL", modifier = ModifierKey.CTRL),
+    KeySpec("ALT", modifier = ModifierKey.ALT),
+    KeySpec("LEFT", TerminalInput.Key.LEFT),
+    KeySpec("DOWN", TerminalInput.Key.DOWN),
+    KeySpec("RIGHT", TerminalInput.Key.RIGHT),
+    KeySpec("PGDN", TerminalInput.Key.PGDN),
 )
 
 @Composable
-fun TerminalPanel(modifier: Modifier = Modifier) {
+fun TerminalScreen(
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val tabsState by TerminalRepository.state.collectAsState()
     val activeId = tabsState.activeId
     val activeTab = tabsState.tabs.firstOrNull { it.sessionId == activeId }
@@ -109,34 +138,39 @@ fun TerminalPanel(modifier: Modifier = Modifier) {
     val sessionId = activeTab?.sessionId
 
     val scope = rememberCoroutineScope()
-    val clipboard = remember(context) {
-        context.getSystemService(ClipboardManager::class.java)
-    }
-    val focusRequester = remember { FocusRequester() }
-    val keyboardController = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
+    val inputViewRef = remember { arrayOfNulls<TerminalInputView>(1) }
 
-    var snapshot by remember { mutableStateOf<TerminalSnapshot?>(null) }
+    var snapshot by remember(sessionId) { mutableStateOf<TerminalSnapshot?>(null) }
+    var fontSizeSp by remember { mutableFloatStateOf(DEFAULT_FONT_SIZE_SP) }
     var ctrlPending by remember { mutableStateOf(false) }
+    var altPending by remember { mutableStateOf(false) }
+    var sessionsOpen by remember { mutableStateOf(false) }
+    var creatingSession by remember { mutableStateOf(false) }
+    var renameTarget by remember { mutableStateOf<TerminalTab?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
-    var inputField by remember(sessionId) {
-        mutableStateOf(TextFieldValue(INPUT_SENTINEL, selection = TextRange(INPUT_SENTINEL.length)))
-    }
 
-    val charWidthPx = with(density) { FONT_SIZE_SP.sp.toPx() } * CHAR_WIDTH_RATIO
-    val lineHeightPx = with(density) { LINE_HEIGHT_SP.sp.toPx() }
-    val desiredCols = if (viewportSize.width > 0) {
+    val charWidthPx = with(density) { fontSizeSp.sp.toPx() } * CHAR_WIDTH_RATIO
+    val lineHeightPx = with(density) { (fontSizeSp * LINE_HEIGHT_RATIO).sp.toPx() }
+    val desiredCols = if (viewportSize.width > 0 && charWidthPx > 0f) {
         (viewportSize.width / charWidthPx).toInt().coerceIn(20, 300)
     } else {
         80
     }
-    val desiredRows = if (viewportSize.height > 0) {
+    val desiredRows = if (viewportSize.height > 0 && lineHeightPx > 0f) {
         (viewportSize.height / lineHeightPx).toInt().coerceIn(4, 200)
     } else {
         24
     }
 
-    fun send(data: String) {
+    val terminalTextStyle = TextStyle(
+        fontFamily = FontFamily.Monospace,
+        fontSize = fontSizeSp.sp,
+        lineHeight = (fontSizeSp * LINE_HEIGHT_RATIO).sp,
+        color = TerminalDefaultForeground,
+    )
+
+    fun writeToActive(data: String) {
         val id = sessionId ?: return
         if (data.isEmpty()) return
         if ((snapshot?.scrollbackOffset ?: 0) != 0) {
@@ -145,42 +179,77 @@ fun TerminalPanel(modifier: Modifier = Modifier) {
         TerminalRepository.write(id, data)
     }
 
-    fun copyVisible() {
-        val text = snapshot?.let { current ->
-            current.rows.joinToString("\n") { row ->
-                row.runs.joinToString("") { it.text }.trimEnd()
+    fun showKeyboard() {
+        if (sessionId != null) {
+            inputViewRef[0]?.showKeyboard()
+        }
+    }
+
+    fun sendKeyRow(key: TerminalInput.Key) {
+        if (sessionId == null) return
+        val ctrl = ctrlPending
+        val alt = altPending
+        val sequence = TerminalInput.keySequence(
+            key = key,
+            applicationCursor = snapshot?.applicationCursor == true,
+            ctrlPending = ctrl,
+            altPending = alt,
+        )
+        ctrlPending = false
+        altPending = false
+        writeToActive(sequence)
+    }
+
+    fun createSession(fromDrawer: Boolean) {
+        if (creatingSession) return
+        creatingSession = true
+        scope.launch {
+            try {
+                withContext(Dispatchers.IO) {
+                    TerminalRepository.newTab(appContext)
+                }
+            } finally {
+                creatingSession = false
+                if (fromDrawer) {
+                    sessionsOpen = false
+                }
             }
-        }.orEmpty()
-        if (text.isEmpty()) return
-        clipboard.setPrimaryClip(ClipData.newPlainText("Antimatter terminal", text))
+        }
     }
 
-    fun pasteClipboard() {
-        val clip = clipboard.primaryClip ?: return
-        if (clip.itemCount == 0) return
-        val text = runCatching {
-            clip.getItemAt(0).coerceToText(context)?.toString()
-        }.getOrNull() ?: return
-        if (text.isEmpty()) return
-        val payload = TerminalInput.pastePayload(text, snapshot?.bracketedPaste == true)
-        send(payload)
+    fun closeSession(tab: TerminalTab) {
+        if (renameTarget?.sessionId == tab.sessionId) {
+            renameTarget = null
+        }
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                TerminalRepository.closeTab(appContext, tab.sessionId)
+            }
+        }
     }
 
-    fun pageScroll(direction: Int) {
-        val id = sessionId ?: return
-        val max = snapshot?.scrollbackLen ?: 0
-        val current = snapshot?.scrollbackOffset ?: 0
-        val page = ((snapshot?.rowCount ?: 24) - 1).coerceAtLeast(1)
-        val next = (current + direction * page).coerceIn(0, max)
-        TerminalRepository.scroll(id, next)
+    fun selectSession(tab: TerminalTab) {
+        TerminalRepository.selectTab(tab.sessionId)
+        sessionsOpen = false
+    }
+
+    BackHandler {
+        if (sessionsOpen) {
+            sessionsOpen = false
+        } else {
+            onExit()
+        }
     }
 
     LaunchedEffect(sessionId) {
-        snapshot = null
         ctrlPending = false
-        if (sessionId != null) {
-            snapshot = withContext(Dispatchers.IO) { TerminalRepository.snapshot(sessionId) }
+        altPending = false
+        if (sessionId == null) {
+            snapshot = null
+            inputViewRef[0]?.hideKeyboard()
+            return@LaunchedEffect
         }
+        snapshot = withContext(Dispatchers.IO) { TerminalRepository.snapshot(sessionId) }
     }
 
     LaunchedEffect(sessionId) {
@@ -216,236 +285,220 @@ fun TerminalPanel(modifier: Modifier = Modifier) {
         }
     }
 
-    LaunchedEffect(sessionId) {
-        if (sessionId != null) {
-            withFrameNanos { }
-            runCatching { focusRequester.requestFocus() }
-        }
-    }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            tabsState.tabs.forEach { tab ->
-                val selected = tab.sessionId == sessionId
-                TextButton(
-                    onClick = {
-                        TerminalRepository.selectTab(tab.sessionId)
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                    colors = ButtonDefaults.textButtonColors(
-                        containerColor = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            Color.Transparent
-                        },
-                        contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                    ),
-                ) {
-                    Text(tab.title, maxLines = 1)
-                }
-                TextButton(
-                    onClick = {
-                        scope.launch {
-                            withContext(Dispatchers.IO) {
-                                TerminalRepository.closeTab(context.applicationContext, tab.sessionId)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .testTag("terminal_screen")
+            .pointerInput(sessionsOpen) {
+                if (sessionsOpen) return@pointerInput
+                val edgeWidth = 48.dp.toPx()
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (down.position.x >= size.width - edgeWidth) {
+                        var totalDx = 0f
+                        var totalDy = 0f
+                        var opened = false
+                        while (!opened) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            totalDx = change.position.x - down.position.x
+                            totalDy = change.position.y - down.position.y
+                            if (totalDx < -40.dp.toPx() && abs(totalDx) > abs(totalDy) * 1.2f) {
+                                opened = true
+                                sessionsOpen = true
+                                change.consume()
                             }
                         }
-                    },
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Text("×")
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-            }
-            TextButton(
-                onClick = {
-                    scope.launch {
-                        withContext(Dispatchers.IO) {
-                            TerminalRepository.newTab(context.applicationContext)
-                        }
                     }
-                },
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                modifier = Modifier.height(36.dp),
-            ) {
-                Text("+ Tab")
-            }
-        }
-
-        tabsState.error?.let { message ->
-            Text(
-                text = message,
-                color = MaterialTheme.colorScheme.error,
-                style = MaterialTheme.typography.bodySmall,
-                modifier = Modifier.padding(horizontal = 8.dp),
-            )
-        }
-
-        if (sessionId == null) {
-            Box(
+                }
+            },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding(),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f),
-                contentAlignment = Alignment.Center,
+                    .height(36.dp)
+                    .background(Color.Black)
+                    .padding(start = 10.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Starting terminal…")
+                Text(
+                    text = activeTab?.title ?: "Terminal",
+                    color = Color(0xFFB0B0B0),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { sessionsOpen = true },
+                    modifier = Modifier
+                        .height(32.dp)
+                        .testTag("open_sessions"),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD6B8FF)),
+                ) {
+                    Text(
+                        text = "Sessions",
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
             }
-        } else {
+
+            tabsState.error?.let { message ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF3A1515))
+                        .padding(start = 10.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = message,
+                        color = Color(0xFFFFB4AB),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(vertical = 6.dp),
+                    )
+                    TextButton(
+                        onClick = { TerminalRepository.clearError() },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFFDAD6)),
+                    ) {
+                        Text("Dismiss", fontSize = 11.sp, maxLines = 1)
+                    }
+                }
+            }
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .clipToBounds()
                     .background(TerminalBackground)
+                    .clipToBounds()
                     .onSizeChanged { viewportSize = it }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            var lastDistance = 0f
+                            var zooming = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.size >= 2) {
+                                    val first = pressed[0].position
+                                    val second = pressed[1].position
+                                    val dx = first.x - second.x
+                                    val dy = first.y - second.y
+                                    val distance = sqrt(dx * dx + dy * dy)
+                                    if (lastDistance > 0f && distance > 0f) {
+                                        val zoom = distance / lastDistance
+                                        if (zoom != 1f) {
+                                            fontSizeSp = (fontSizeSp * zoom).coerceIn(
+                                                MIN_FONT_SIZE_SP,
+                                                MAX_FONT_SIZE_SP,
+                                            )
+                                        }
+                                    }
+                                    lastDistance = distance
+                                    zooming = true
+                                    pressed.forEach { it.consume() }
+                                } else if (zooming || pressed.isEmpty()) {
+                                    break
+                                } else {
+                                    lastDistance = 0f
+                                }
+                            }
+                        }
+                    }
                     .pointerInput(sessionId) {
-                        // Detect taps without consuming down/up so long-press
-                        // selection inside SelectionContainer keeps working.
                         awaitEachGesture {
                             awaitFirstDown(requireUnconsumed = false)
                             if (waitForUpOrCancellation() != null) {
-                                runCatching { focusRequester.requestFocus() }
-                                keyboardController?.show()
+                                showKeyboard()
                             }
                         }
                     },
             ) {
-                BasicTextField(
-                    value = inputField,
-                    onValueChange = { newValue ->
-                        val oldText = inputField.text
-                        val newText = newValue.text
-                        val commonPrefix = oldText.commonPrefixWith(newText).length
-                        val maxSuffix = minOf(
-                            oldText.length - commonPrefix,
-                            newText.length - commonPrefix,
-                        )
-                        var commonSuffix = 0
-                        while (commonSuffix < maxSuffix &&
-                            oldText[oldText.length - 1 - commonSuffix] ==
-                            newText[newText.length - 1 - commonSuffix]
-                        ) {
-                            commonSuffix += 1
+                AndroidView(
+                    factory = { viewContext ->
+                        TerminalInputView(viewContext).also { view ->
+                            inputViewRef[0] = view
+                            view.configure(
+                                ctrlPending = ctrlPending,
+                                altPending = altPending,
+                                applicationCursor = snapshot?.applicationCursor == true,
+                                onWrite = { data -> writeToActive(data) },
+                                onModifiersConsumed = { consumedCtrl, consumedAlt ->
+                                    if (consumedCtrl) ctrlPending = false
+                                    if (consumedAlt) altPending = false
+                                },
+                            )
                         }
-                        val removed = oldText.length - commonPrefix - commonSuffix
-                        val insertedEnd = newText.length - commonSuffix
-                        val inserted = if (insertedEnd > commonPrefix) {
-                            newText.substring(commonPrefix, insertedEnd)
-                        } else {
-                            ""
-                        }
-                        if (removed > 0) {
-                            repeat(removed) { send(TerminalInput.BACKSPACE) }
-                        }
-                        if (inserted.isNotEmpty()) {
-                            val encoded = TerminalInput.encodeKeyboardInput(inserted, ctrlPending)
-                            if (encoded.ctrlConsumed) ctrlPending = false
-                            send(encoded.data)
-                        }
-                        inputField = TextFieldValue(
-                            INPUT_SENTINEL,
-                            selection = TextRange(INPUT_SENTINEL.length),
+                    },
+                    update = { view ->
+                        view.configure(
+                            ctrlPending = ctrlPending,
+                            altPending = altPending,
+                            applicationCursor = snapshot?.applicationCursor == true,
+                            onWrite = { data -> writeToActive(data) },
+                            onModifiersConsumed = { consumedCtrl, consumedAlt ->
+                                if (consumedCtrl) ctrlPending = false
+                                if (consumedAlt) altPending = false
+                            },
                         )
                     },
                     modifier = Modifier
-                        .size(1.dp)
-                        .alpha(0f)
-                        .focusRequester(focusRequester)
-                        .onPreviewKeyEvent { event ->
-                            if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                            val applicationCursor = snapshot?.applicationCursor == true
-                            if (event.isCtrlPressed) {
-                                val keyCode = event.nativeKeyEvent.keyCode
-                                val control = if (
-                                    keyCode in AndroidKeyEvent.KEYCODE_A..AndroidKeyEvent.KEYCODE_Z
-                                ) {
-                                    TerminalInput.controlCodeFor(
-                                        'A' + (keyCode - AndroidKeyEvent.KEYCODE_A),
-                                    )
-                                } else {
-                                    val codePoint = event.utf16CodePoint
-                                    if (codePoint in 32..126) {
-                                        TerminalInput.controlCodeFor(codePoint.toChar())
-                                    } else {
-                                        null
-                                    }
-                                }
-                                if (control != null) {
-                                    ctrlPending = false
-                                    send(control.toString())
-                                    return@onPreviewKeyEvent true
-                                }
-                            }
-                            val data = when (event.key) {
-                                Key.DirectionUp -> TerminalInput.arrowKey(
-                                    TerminalInput.Arrow.UP,
-                                    applicationCursor,
-                                )
-
-                                Key.DirectionDown -> TerminalInput.arrowKey(
-                                    TerminalInput.Arrow.DOWN,
-                                    applicationCursor,
-                                )
-
-                                Key.DirectionLeft -> TerminalInput.arrowKey(
-                                    TerminalInput.Arrow.LEFT,
-                                    applicationCursor,
-                                )
-
-                                Key.DirectionRight -> TerminalInput.arrowKey(
-                                    TerminalInput.Arrow.RIGHT,
-                                    applicationCursor,
-                                )
-
-                                Key.Enter, Key.NumPadEnter -> TerminalInput.ENTER
-                                Key.Backspace -> TerminalInput.BACKSPACE
-                                Key.Tab -> TerminalInput.TAB
-                                Key.Escape -> TerminalInput.ESC
-                                else -> null
-                            }
-                            if (data != null) {
-                                send(data)
-                                true
-                            } else {
-                                false
-                            }
-                        },
-                    textStyle = TextStyle(color = Color.Transparent, fontSize = 1.sp),
-                    cursorBrush = SolidColor(Color.Transparent),
-                    keyboardOptions = KeyboardOptions(
-                        autoCorrectEnabled = false,
-                        keyboardType = KeyboardType.Text,
-                        imeAction = ImeAction.None,
-                    ),
+                        .align(Alignment.TopStart)
+                        .size(1.dp),
                 )
 
-                if (snapshot == null) {
+                if (sessionId == null) {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        Text(
+                            text = "No terminal sessions",
+                            color = TerminalDefaultForeground,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 14.sp,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = { createSession(fromDrawer = false) },
+                            enabled = !creatingSession,
+                            modifier = Modifier.testTag("empty_new_session"),
+                        ) {
+                            Text("New session")
+                        }
+                    }
+                } else if (snapshot == null) {
                     Text(
                         text = "Connecting…",
                         color = TerminalDefaultForeground,
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
                         modifier = Modifier.padding(8.dp),
                     )
                 } else {
-                    SelectionContainer {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .horizontalScroll(rememberScrollState()),
-                        ) {
-                            snapshot?.rows?.forEach { row ->
-                                TerminalRowContent(row.runs)
+                    val currentSnapshot = snapshot
+                    if (currentSnapshot != null) {
+                        SelectionContainer {
+                            Column(modifier = Modifier.fillMaxSize()) {
+                                currentSnapshot.rows.forEach { row ->
+                                    TerminalRowContent(row.runs, terminalTextStyle)
+                                }
                             }
                         }
                     }
@@ -456,71 +509,320 @@ fun TerminalPanel(modifier: Modifier = Modifier) {
             if (exitedSnapshot != null) {
                 Text(
                     text = "Session ended (${exitedSnapshot.exitStatus.ifEmpty { "exited" }})",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = Color(0xFFFFB4AB),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             } else if ((snapshot?.scrollbackOffset ?: 0) > 0) {
                 Text(
                     text = "Scrollback -${snapshot?.scrollbackOffset} (${snapshot?.scrollbackLen} lines)",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    color = Color(0xFFA0A0A0),
+                    fontSize = 11.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color.Black)
+                        .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
             }
 
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(vertical = 2.dp),
+                modifier = Modifier.fillMaxWidth().height(40.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                val applicationCursor = snapshot?.applicationCursor == true
-                KeyButton("Esc") { send(TerminalInput.ESC) }
-                KeyButton("Tab") { send(TerminalInput.TAB) }
-                KeyButton(
-                    label = "Ctrl",
-                    selected = ctrlPending,
-                    onClick = { ctrlPending = !ctrlPending },
+                RowOneKeys.forEach { spec ->
+                    TerminalKeyButton(
+                        label = spec.label,
+                        selected = false,
+                        enabled = sessionId != null,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onClick = {
+                            spec.key?.let { sendKeyRow(it) }
+                        },
+                    )
+                }
+            }
+            Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
+            Row(
+                modifier = Modifier.fillMaxWidth().height(40.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                RowTwoKeys.forEach { spec ->
+                    val selected = when (spec.modifier) {
+                        ModifierKey.CTRL -> ctrlPending
+                        ModifierKey.ALT -> altPending
+                        null -> false
+                    }
+                    TerminalKeyButton(
+                        label = spec.label,
+                        selected = selected,
+                        enabled = sessionId != null,
+                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                        onClick = {
+                            when (spec.modifier) {
+                                ModifierKey.CTRL -> ctrlPending = !ctrlPending
+                                ModifierKey.ALT -> altPending = !altPending
+                                null -> spec.key?.let { sendKeyRow(it) }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        if (sessionsOpen) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(Color(0x99000000))
+                    .pointerInput(Unit) {
+                        detectTapGestures { sessionsOpen = false }
+                    },
+            )
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .fillMaxWidth(0.82f)
+                    .testTag("sessions_drawer"),
+                color = DrawerBackground,
+                contentColor = Color(0xFFE8E8E8),
+                shadowElevation = 8.dp,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .safeDrawingPadding()
+                        .padding(12.dp),
+                ) {
+                    Text(
+                        text = "Sessions",
+                        color = Color(0xFFF0F0F0),
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { createSession(fromDrawer = true) },
+                            enabled = !creatingSession,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sessions_new_session"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        ) {
+                            Text("New session", fontSize = 13.sp, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                sessionsOpen = false
+                                showKeyboard()
+                            },
+                            enabled = sessionId != null,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("sessions_keyboard"),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                            border = BorderStroke(1.dp, Color(0xFF5A4A70)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFE0E0E0),
+                                disabledContentColor = Color(0xFF666666),
+                            ),
+                        ) {
+                            Text("Keyboard", fontSize = 13.sp, maxLines = 1)
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    if (tabsState.tabs.isEmpty()) {
+                        Text(
+                            text = "No sessions",
+                            color = Color(0xFFA0A0A0),
+                            fontSize = 13.sp,
+                            modifier = Modifier.padding(4.dp),
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            tabsState.tabs.forEach { tab ->
+                                SessionRow(
+                                    tab = tab,
+                                    selected = tab.sessionId == sessionId,
+                                    onSelect = { selectSession(tab) },
+                                    onRename = { renameTarget = tab },
+                                    onClose = { closeSession(tab) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    val renameSession = renameTarget?.let { target ->
+        tabsState.tabs.firstOrNull { it.sessionId == target.sessionId }
+    }
+    if (renameSession != null) {
+        RenameSessionDialog(
+            initialTitle = renameSession.title,
+            onDismiss = { renameTarget = null },
+            onConfirm = { newTitle ->
+                if (TerminalRepository.renameTab(renameSession.sessionId, newTitle)) {
+                    renameTarget = null
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun TerminalKeyButton(
+    label: String,
+    selected: Boolean,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = modifier
+            .background(if (selected) KeySelectedBackground else KeyRowBackground)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 1.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = when {
+                !enabled -> Color(0xFF555555)
+                selected -> Color(0xFFE8D5FF)
+                else -> Color(0xFFD8D8D8)
+            },
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+            maxLines = 1,
+            softWrap = false,
+        )
+    }
+}
+
+@Composable
+private fun SessionRow(
+    tab: TerminalTab,
+    selected: Boolean,
+    onSelect: () -> Unit,
+    onRename: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        shape = RoundedCornerShape(8.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) DrawerSelectedCardBackground else DrawerCardBackground,
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 2.dp, end = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onSelect,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(40.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                colors = ButtonDefaults.textButtonColors(
+                    contentColor = if (selected) Color(0xFFD6B8FF) else Color(0xFFE0E0E0),
+                ),
+            ) {
+                Text(
+                    text = tab.title,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 13.sp,
                 )
-                KeyButton("Up") {
-                    send(TerminalInput.arrowKey(TerminalInput.Arrow.UP, applicationCursor))
-                }
-                KeyButton("Down") {
-                    send(TerminalInput.arrowKey(TerminalInput.Arrow.DOWN, applicationCursor))
-                }
-                KeyButton("Left") {
-                    send(TerminalInput.arrowKey(TerminalInput.Arrow.LEFT, applicationCursor))
-                }
-                KeyButton("Right") {
-                    send(TerminalInput.arrowKey(TerminalInput.Arrow.RIGHT, applicationCursor))
-                }
-                KeyButton("Ctrl+C") {
-                    ctrlPending = false
-                    send(TerminalInput.CTRL_C)
-                }
-                KeyButton("Enter") { send(TerminalInput.ENTER) }
-                KeyButton("Bksp") { send(TerminalInput.BACKSPACE) }
-                KeyButton("Paste") { pasteClipboard() }
-                KeyButton("Copy") { copyVisible() }
-                KeyButton("PgUp") { pageScroll(1) }
-                KeyButton("PgDn") { pageScroll(-1) }
-                KeyButton("Keys") {
-                    runCatching { focusRequester.requestFocus() }
-                    keyboardController?.show()
-                }
+            }
+            TextButton(
+                onClick = onRename,
+                modifier = Modifier.height(40.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFBDBDBD)),
+            ) {
+                Text("Rename", fontSize = 11.sp, maxLines = 1)
+            }
+            TextButton(
+                onClick = onClose,
+                modifier = Modifier.height(40.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF8A80)),
+            ) {
+                Text("Close", fontSize = 11.sp, maxLines = 1)
             }
         }
     }
 }
 
 @Composable
-private fun TerminalRowContent(runs: List<TerminalRun>) {
+private fun RenameSessionDialog(
+    initialTitle: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var value by remember(initialTitle) { mutableStateOf(initialTitle) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename session") },
+        text = {
+            OutlinedTextField(
+                value = value,
+                onValueChange = { value = it },
+                label = { Text("Session name") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_input"),
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(value) },
+                enabled = value.isNotBlank(),
+                modifier = Modifier.testTag("rename_save"),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun TerminalRowContent(
+    runs: List<TerminalRun>,
+    textStyle: TextStyle,
+) {
     if (runs.isEmpty()) {
         Text(
             text = " ",
-            style = TerminalTextStyle,
+            style = textStyle,
             maxLines = 1,
             softWrap = false,
         )
@@ -548,35 +850,8 @@ private fun TerminalRowContent(runs: List<TerminalRun>) {
     }
     Text(
         text = builder.toAnnotatedString(),
-        style = TerminalTextStyle,
+        style = textStyle,
         maxLines = 1,
         softWrap = false,
     )
-}
-
-@Composable
-private fun KeyButton(
-    label: String,
-    selected: Boolean = false,
-    onClick: () -> Unit,
-) {
-    TextButton(
-        onClick = onClick,
-        modifier = Modifier.height(36.dp),
-        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-        colors = ButtonDefaults.textButtonColors(
-            containerColor = if (selected) {
-                MaterialTheme.colorScheme.primary
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
-            contentColor = if (selected) {
-                MaterialTheme.colorScheme.onPrimary
-            } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
-            },
-        ),
-    ) {
-        Text(label, maxLines = 1)
-    }
 }

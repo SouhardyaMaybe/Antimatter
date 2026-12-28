@@ -65,6 +65,22 @@ class TerminalInputTest {
     }
 
     @Test
+    fun altPrefixesEscapeAndCombinesWithCtrl() {
+        assertEquals(
+            TerminalInput.Encoded("\u001bx", false, true),
+            TerminalInput.encodeKeyboardInput("x", ctrlPending = false, altPending = true),
+        )
+        assertEquals(
+            TerminalInput.Encoded("\u001b\u0003", true, true),
+            TerminalInput.encodeKeyboardInput("c", ctrlPending = true, altPending = true),
+        )
+        assertEquals(
+            TerminalInput.Encoded("\u001b1", false, true),
+            TerminalInput.encodeKeyboardInput("1", ctrlPending = false, altPending = true),
+        )
+    }
+
+    @Test
     fun keyboardInputNormalizesNewlines() {
         assertEquals("a\rb\rc", TerminalInput.normalizeNewlines("a\r\nb\nc"))
         assertEquals(
@@ -79,6 +95,62 @@ class TerminalInputTest {
         assertEquals(
             "\u001b[200~one\rtwo\u001b[201~",
             TerminalInput.pastePayload("one\r\ntwo", true),
+        )
+    }
+
+    @Test
+    fun keySequencesCoverPlainApplicationAndModifiedKeys() {
+        assertEquals("\u001b", TerminalInput.keySequence(TerminalInput.Key.ESC))
+        assertEquals("\u001b\u001b", TerminalInput.keySequence(TerminalInput.Key.ESC, altPending = true))
+        assertEquals("/", TerminalInput.keySequence(TerminalInput.Key.SLASH))
+        assertEquals("\u001b/", TerminalInput.keySequence(TerminalInput.Key.SLASH, altPending = true))
+        assertEquals("-", TerminalInput.keySequence(TerminalInput.Key.DASH))
+        assertEquals("\u001b-", TerminalInput.keySequence(TerminalInput.Key.DASH, altPending = true))
+        assertEquals("\t", TerminalInput.keySequence(TerminalInput.Key.TAB))
+        assertEquals("\u001b\t", TerminalInput.keySequence(TerminalInput.Key.TAB, altPending = true))
+        assertEquals("\r", TerminalInput.keySequence(TerminalInput.Key.ENTER))
+        assertEquals("\u001b\r", TerminalInput.keySequence(TerminalInput.Key.ENTER, altPending = true))
+
+        assertEquals("\u001b[H", TerminalInput.keySequence(TerminalInput.Key.HOME))
+        assertEquals("\u001bOH", TerminalInput.keySequence(TerminalInput.Key.HOME, applicationCursor = true))
+        assertEquals("\u001b[F", TerminalInput.keySequence(TerminalInput.Key.END))
+        assertEquals("\u001bOF", TerminalInput.keySequence(TerminalInput.Key.END, applicationCursor = true))
+        assertEquals("\u001b[5~", TerminalInput.keySequence(TerminalInput.Key.PGUP))
+        assertEquals("\u001b[6~", TerminalInput.keySequence(TerminalInput.Key.PGDN))
+        assertEquals("\u001b[A", TerminalInput.keySequence(TerminalInput.Key.UP))
+        assertEquals("\u001bOA", TerminalInput.keySequence(TerminalInput.Key.UP, applicationCursor = true))
+
+        assertEquals("\u001b[1;5A", TerminalInput.keySequence(TerminalInput.Key.UP, ctrlPending = true))
+        assertEquals("\u001b[1;3B", TerminalInput.keySequence(TerminalInput.Key.DOWN, altPending = true))
+        assertEquals(
+            "\u001b[1;7C",
+            TerminalInput.keySequence(TerminalInput.Key.RIGHT, ctrlPending = true, altPending = true),
+        )
+        assertEquals("\u001b[1;5D", TerminalInput.keySequence(TerminalInput.Key.LEFT, ctrlPending = true))
+        assertEquals("\u001b[1;5H", TerminalInput.keySequence(TerminalInput.Key.HOME, ctrlPending = true))
+        assertEquals("\u001b[1;3F", TerminalInput.keySequence(TerminalInput.Key.END, altPending = true))
+        assertEquals("\u001b[5;5~", TerminalInput.keySequence(TerminalInput.Key.PGUP, ctrlPending = true))
+        assertEquals("\u001b[6;3~", TerminalInput.keySequence(TerminalInput.Key.PGDN, altPending = true))
+    }
+
+    @Test
+    fun deleteSequencesRespectModifiersAndCounts() {
+        assertEquals("", TerminalInput.deleteSequence(0))
+        assertEquals("\u007f", TerminalInput.deleteSequence(1))
+        assertEquals("\u007f\u007f\u007f", TerminalInput.deleteSequence(3))
+        assertEquals("\u0017", TerminalInput.deleteSequence(1, ctrlPending = true))
+        assertEquals("\u0017\u007f\u007f", TerminalInput.deleteSequence(3, ctrlPending = true))
+        assertEquals("\u001b\u007f", TerminalInput.deleteSequence(1, altPending = true))
+        assertEquals("\u001b\u0017", TerminalInput.deleteSequence(1, ctrlPending = true, altPending = true))
+
+        assertEquals("", TerminalInput.forwardDeleteSequence(0))
+        assertEquals("\u001b[3~", TerminalInput.forwardDeleteSequence(1))
+        assertEquals("\u001b[3~\u001b[3~", TerminalInput.forwardDeleteSequence(2))
+        assertEquals("\u001b[3;5~", TerminalInput.forwardDeleteSequence(1, ctrlPending = true))
+        assertEquals("\u001b[3;3~", TerminalInput.forwardDeleteSequence(1, altPending = true))
+        assertEquals(
+            "\u001b[3;7~",
+            TerminalInput.forwardDeleteSequence(1, ctrlPending = true, altPending = true),
         )
     }
 }

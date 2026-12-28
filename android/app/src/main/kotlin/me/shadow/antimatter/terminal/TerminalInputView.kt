@@ -1,0 +1,417 @@
+package me.shadow.antimatter.terminal
+
+import android.content.Context
+import android.graphics.Color
+import android.text.Editable
+import android.text.InputType
+import android.util.AttributeSet
+import android.view.KeyEvent
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputConnection
+import android.view.inputmethod.InputMethodManager
+
+/**
+ * Dedicated terminal IME input view.
+ *
+ * Compose only updates callbacks/modifier flags on this long-lived View. The
+ * View caches one [InputConnection] instance and returns it from every
+ * `onCreateInputConnection` call, so recomposition, snapshot polling, or
+ * session updates never reset Gboard's editor state. Text is kept in a local
+ * composing buffer and only written to the PTY when committed/finished, which
+ * prevents duplicated or lost characters. The View never requests focus on
+ * its own and does not use TextView's auto-show behavior; [showKeyboard] is
+ * called only for an explicit terminal tap or the Keyboard button.
+ */
+class TerminalInputView @JvmOverloads constructor(
+    context: Context,
+    attrs: AttributeSet? = null,
+) : View(context, attrs) {
+    private var ctrlPending = false
+    private var altPending = false
+    private var applicationCursor = false
+    private var onWrite: (String) -> Unit = {}
+    private var onModifiersConsumed: (Boolean, Boolean) -> Unit = { _, _ -> }
+    private val composition = StringBuilder()
+    private val stableInputConnection = TerminalInputConnection()
+
+    /** Number of times the framework requested a connection; the same instance is always returned. */
+    var inputConnectionRequestCount: Int = 0
+        private set
+
+    init {
+        isFocusable = true
+        isFocusableInTouchMode = true
+        setBackgroundColor(Color.TRANSPARENT)
+    }
+
+    /** Updates callbacks and sticky modifier state without touching editor/focus state. */
+    fun configure(
+        ctrlPending: Boolean,
+        altPending: Boolean,
+        applicationCursor: Boolean,
+        onWrite: (String) -> Unit,
+        onModifiersConsumed: (Boolean, Boolean) -> Unit,
+    ) {
+        this.ctrlPending = ctrlPending
+        this.altPending = altPending
+        this.applicationCursor = applicationCursor
+        this.onWrite = onWrite
+        this.onModifiersConsumed = onModifiersConsumed
+    }
+
+    /** Explicitly focuses the view and shows the IME when the user asks for it. */
+    fun showKeyboard() {
+        if (!hasFocus()) requestFocusFromTouch()
+        val imm = context.getSystemService(InputMethodManager::class.java) ?: return
+        val shown = imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+        if (!shown) {
+            post {
+                if (isAttachedToWindow) {
+                    imm.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
+        }
+    }
+
+    /** Explicitly hides the IME (used when no session remains). */
+    fun hideKeyboard() {
+        if (!isAttachedToWindow) return
+        val imm = context.getSystemService(InputMethodManager::class.java) ?: return
+        imm.hideSoftInputFromWindow(windowToken, 0)
+    }
+
+    override fun onCheckIsTextEditor(): Boolean = true
+
+    override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
+        inputConnectionRequestCount += 1
+        // Normal text variation keeps non-English composition and gesture/swipe
+        // typing working; NO_SUGGESTIONS disables suggestions/autocorrect without
+        // switching to TYPE_NULL or VISIBLE_PASSWORD (which break composition).
+        outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
+            InputType.TYPE_TEXT_VARIATION_NORMAL or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
+            InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
+            EditorInfo.IME_FLAG_NO_ENTER_ACTION
+        outAttrs.initialSelStart = 0
+        outAttrs.initialSelEnd = 0
+        outAttrs.initialCapsMode = 0
+        return stableInputConnection
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (handleKeyEvent(event)) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        if (isHandledKeyCode(keyCode, event)) return true
+        return super.onKeyUp(keyCode, event)
+    }
+
+    private fun clearStickyModifiers(consumedCtrl: Boolean, consumedAlt: Boolean) {
+        if (!consumedCtrl && !consumedAlt) return
+        if (consumedCtrl) ctrlPending = false
+        if (consumedAlt) altPending = false
+        onModifiersConsumed(consumedCtrl, consumedAlt)
+    }
+
+    private fun sendEncodedText(text: String, event: KeyEvent? = null) {
+        if (text.isEmpty()) return
+        val stickyCtrl = ctrlPending
+        val stickyAlt = altPending
+        val ctrl = stickyCtrl || (event?.isCtrlPressed == true)
+        val alt = stickyAlt || (event?.isAltPressed == true)
+        val encoded = TerminalInput.encodeKeyboardInput(text, ctrl, alt)
+        if (encoded.data.isNotEmpty()) {
+            onWrite(encoded.data)
+        }
+        clearStickyModifiers(stickyCtrl, stickyAlt)
+    }
+
+    private fun sendKey(key: TerminalInput.Key, event: KeyEvent? = null) {
+        val stickyCtrl = ctrlPending
+        val stickyAlt = altPending
+        val ctrl = stickyCtrl || (event?.isCtrlPressed == true)
+        val alt = stickyAlt || (event?.isAltPressed == true)
+        val data = TerminalInput.keySequence(key, applicationCursor, ctrl, alt)
+        if (data.isNotEmpty()) {
+            onWrite(data)
+        }
+        clearStickyModifiers(stickyCtrl, stickyAlt)
+    }
+
+    private fun sendEnterKey(event: KeyEvent? = null) {
+        sendKey(TerminalInput.Key.ENTER, event)
+    }
+
+    private fun replaceComposition(text: String) {
+        composition.setLength(0)
+        composition.append(text)
+    }
+
+    private fun commitComposition(text: String) {
+        composition.setLength(0)
+        if (text.isNotEmpty()) {
+            sendEncodedText(text)
+        }
+    }
+
+    private fun finishComposition() {
+        if (composition.isEmpty()) return
+        val text = composition.toString()
+        composition.setLength(0)
+        sendEncodedText(text)
+    }
+
+    private fun compositionBeforeCursor(length: Int): String {
+        if (length <= 0 || composition.isEmpty()) return ""
+        val start = (composition.length - length).coerceAtLeast(0)
+        return composition.substring(start)
+    }
+
+    private fun deleteAround(beforeLength: Int, afterLength: Int, byCodePoints: Boolean) {
+        var remainingBefore = beforeLength.coerceAtLeast(0)
+        if (remainingBefore > 0 && composition.isNotEmpty()) {
+            val removed = if (byCodePoints) {
+                removeCodePointsFromEnd(composition, remainingBefore)
+            } else {
+                val count = minOf(remainingBefore, composition.length)
+                composition.setLength(composition.length - count)
+                count
+            }
+            remainingBefore -= removed
+        }
+        if (remainingBefore > 0) {
+            sendDeletes(remainingBefore, forward = false)
+        }
+        val remainingAfter = afterLength.coerceAtLeast(0)
+        if (remainingAfter > 0) {
+            sendDeletes(remainingAfter, forward = true)
+        }
+    }
+
+    private fun removeCodePointsFromEnd(builder: StringBuilder, count: Int): Int {
+        var removed = 0
+        while (removed < count && builder.isNotEmpty()) {
+            var start = builder.length - 1
+            if (Character.isLowSurrogate(builder[start]) &&
+                start > 0 &&
+                Character.isHighSurrogate(builder[start - 1])
+            ) {
+                start -= 1
+            }
+            builder.setLength(start)
+            removed += 1
+        }
+        return removed
+    }
+
+    private fun sendDeletes(count: Int, forward: Boolean) {
+        if (count <= 0) return
+        val stickyCtrl = ctrlPending
+        val stickyAlt = altPending
+        val data = if (forward) {
+            TerminalInput.forwardDeleteSequence(count, stickyCtrl, stickyAlt)
+        } else {
+            TerminalInput.deleteSequence(count, stickyCtrl, stickyAlt)
+        }
+        if (data.isNotEmpty()) {
+            onWrite(data)
+        }
+        clearStickyModifiers(stickyCtrl, stickyAlt)
+    }
+
+    private fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_MULTIPLE) {
+            val chars = event.characters
+            if (!chars.isNullOrEmpty()) {
+                finishComposition()
+                sendEncodedText(chars)
+                return true
+            }
+            return false
+        }
+        if (event.action != KeyEvent.ACTION_DOWN) return false
+
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_DEL -> {
+                deleteAround(1, 0, byCodePoints = false)
+                return true
+            }
+            KeyEvent.KEYCODE_FORWARD_DEL -> {
+                deleteAround(0, 1, byCodePoints = false)
+                return true
+            }
+            KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                finishComposition()
+                sendEnterKey(event)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_UP -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.UP, event)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.DOWN, event)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.LEFT, event)
+                return true
+            }
+            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.RIGHT, event)
+                return true
+            }
+            KeyEvent.KEYCODE_MOVE_HOME -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.HOME, event)
+                return true
+            }
+            KeyEvent.KEYCODE_MOVE_END -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.END, event)
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_UP -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.PGUP, event)
+                return true
+            }
+            KeyEvent.KEYCODE_PAGE_DOWN -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.PGDN, event)
+                return true
+            }
+            KeyEvent.KEYCODE_TAB -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.TAB, event)
+                return true
+            }
+            KeyEvent.KEYCODE_ESCAPE -> {
+                finishComposition()
+                sendKey(TerminalInput.Key.ESC, event)
+                return true
+            }
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            KeyEvent.KEYCODE_CTRL_RIGHT,
+            KeyEvent.KEYCODE_ALT_LEFT,
+            KeyEvent.KEYCODE_ALT_RIGHT,
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            KeyEvent.KEYCODE_SHIFT_RIGHT -> return true
+        }
+
+        val metaWithoutCtrlAlt = event.metaState and
+            (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv()
+        val unicode = event.getUnicodeChar(metaWithoutCtrlAlt)
+        if (unicode != 0) {
+            finishComposition()
+            sendEncodedText(unicode.toChar().toString(), event)
+            return true
+        }
+        return false
+    }
+
+    private fun isHandledKeyCode(keyCode: Int, event: KeyEvent?): Boolean {
+        return when (keyCode) {
+            KeyEvent.KEYCODE_DEL,
+            KeyEvent.KEYCODE_FORWARD_DEL,
+            KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_DPAD_UP,
+            KeyEvent.KEYCODE_DPAD_DOWN,
+            KeyEvent.KEYCODE_DPAD_LEFT,
+            KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_MOVE_HOME,
+            KeyEvent.KEYCODE_MOVE_END,
+            KeyEvent.KEYCODE_PAGE_UP,
+            KeyEvent.KEYCODE_PAGE_DOWN,
+            KeyEvent.KEYCODE_TAB,
+            KeyEvent.KEYCODE_ESCAPE,
+            KeyEvent.KEYCODE_CTRL_LEFT,
+            KeyEvent.KEYCODE_CTRL_RIGHT,
+            KeyEvent.KEYCODE_ALT_LEFT,
+            KeyEvent.KEYCODE_ALT_RIGHT,
+            KeyEvent.KEYCODE_SHIFT_LEFT,
+            KeyEvent.KEYCODE_SHIFT_RIGHT -> true
+            else -> {
+                if (event == null) return false
+                val metaWithoutCtrlAlt = event.metaState and
+                    (KeyEvent.META_CTRL_MASK or KeyEvent.META_ALT_MASK).inv()
+                event.getUnicodeChar(metaWithoutCtrlAlt) != 0
+            }
+        }
+    }
+
+    private inner class TerminalInputConnection :
+        BaseInputConnection(this@TerminalInputView, true) {
+
+        override fun getEditable(): Editable? = null
+
+        override fun commitText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            this@TerminalInputView.commitComposition(text?.toString().orEmpty())
+            return true
+        }
+
+        override fun setComposingText(text: CharSequence?, newCursorPosition: Int): Boolean {
+            this@TerminalInputView.replaceComposition(text?.toString().orEmpty())
+            return true
+        }
+
+        override fun finishComposingText(): Boolean {
+            this@TerminalInputView.finishComposition()
+            return true
+        }
+
+        override fun setComposingRegion(start: Int, end: Int): Boolean = true
+
+        override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean {
+            this@TerminalInputView.deleteAround(beforeLength, afterLength, byCodePoints = false)
+            return true
+        }
+
+        override fun deleteSurroundingTextInCodePoints(
+            beforeLength: Int,
+            afterLength: Int,
+        ): Boolean {
+            this@TerminalInputView.deleteAround(beforeLength, afterLength, byCodePoints = true)
+            return true
+        }
+
+        override fun sendKeyEvent(event: KeyEvent): Boolean {
+            if (event.action == KeyEvent.ACTION_UP) {
+                return this@TerminalInputView.isHandledKeyCode(event.keyCode, event)
+            }
+            return this@TerminalInputView.handleKeyEvent(event)
+        }
+
+        override fun performEditorAction(actionCode: Int): Boolean {
+            this@TerminalInputView.finishComposition()
+            this@TerminalInputView.sendEnterKey()
+            return true
+        }
+
+        override fun getTextBeforeCursor(length: Int, flags: Int): CharSequence? =
+            this@TerminalInputView.compositionBeforeCursor(length)
+
+        override fun getTextAfterCursor(length: Int, flags: Int): CharSequence? = ""
+
+        override fun getSelectedText(flags: Int): CharSequence? = null
+
+        override fun getCursorCapsMode(reqModes: Int): Int = 0
+
+        override fun setSelection(start: Int, end: Int): Boolean = true
+
+        override fun closeConnection() {
+            this@TerminalInputView.finishComposition()
+            super.closeConnection()
+        }
+    }
+}

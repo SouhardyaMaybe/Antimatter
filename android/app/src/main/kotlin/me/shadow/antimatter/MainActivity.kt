@@ -1,19 +1,18 @@
 package me.shadow.antimatter
 
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -23,49 +22,37 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import me.shadow.antimatter.runtime.BootstrapInstallResult
 import me.shadow.antimatter.runtime.BootstrapInstaller
 import me.shadow.antimatter.runtime.Userland
-import me.shadow.antimatter.ui.WorkspaceScreen
+import me.shadow.antimatter.terminal.TerminalScreen
+import me.shadow.antimatter.ui.AppShell
+import me.shadow.antimatter.ui.InstallState
 import me.shadow.antimatter.ui.theme.AntimatterTheme
-import me.shadow.antimatter.uniffi.hello
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         setContent {
             AntimatterTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    AntimatterScreen()
+                    AntimatterApp()
                 }
             }
         }
     }
 }
 
-private sealed interface InstallState {
-    data object Preparing : InstallState
-    data class Installing(
-        val fraction: Float,
-        val phase: String,
-        val upgrading: Boolean,
-    ) : InstallState
-    data class Installed(val sha256: String, val upgraded: Boolean) : InstallState
-    data class Failed(val message: String, val upgrading: Boolean) : InstallState
-    data class Unsupported(val message: String) : InstallState
-}
-
 @Composable
-private fun AntimatterScreen() {
+private fun AntimatterApp() {
     val context = LocalContext.current
-    val greeting = remember { hello() }
     val supported = remember { Userland.isSupportedAbi() }
     val unsupportedMessage = remember {
         "Bootstrap userland requires ${Userland.REQUIRED_ABI}. " +
@@ -77,11 +64,20 @@ private fun AntimatterScreen() {
                 InstallState.Preparing
             } else {
                 InstallState.Unsupported(unsupportedMessage)
-            }
+            },
         )
     }
-    val state by stateFlow.collectAsState()
+    val installState by stateFlow.collectAsState()
     var attempt by remember { mutableStateOf(0) }
+    var showTerminal by remember { mutableStateOf(false) }
+    var permissionAskedThisSession by remember { mutableStateOf(false) }
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) {
+        // Whether granted or denied, terminal sessions still work; a denied
+        // notification permission only hides the ongoing service notification.
+    }
 
     LaunchedEffect(attempt, supported) {
         if (!supported) {
@@ -105,74 +101,56 @@ private fun AntimatterScreen() {
         stateFlow.value = when (outcome) {
             is BootstrapInstallResult.Success ->
                 InstallState.Installed(outcome.sha256, outcome.upgraded)
+
             is BootstrapInstallResult.Failure ->
                 InstallState.Failed(outcome.message, outcome.upgrading)
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-    ) {
-        Text(
-            text = greeting,
-            style = MaterialTheme.typography.headlineSmall,
-        )
-        Spacer(modifier = Modifier.height(12.dp))
-        when (val current = state) {
-            is InstallState.Unsupported -> {
-                Text(
-                    text = current.message,
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-
-            is InstallState.Preparing -> {
-                Text(
-                    text = "Preparing userland…",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { 0f },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            is InstallState.Installing -> {
-                Text(
-                    text = "${current.phase}…",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                LinearProgressIndicator(
-                    progress = { current.fraction.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-
-            is InstallState.Failed -> {
-                Text(
-                    text = (if (current.upgrading) "Bootstrap update failed: " else "Bootstrap install failed: ") +
-                        current.message,
-                    color = MaterialTheme.colorScheme.error,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Button(onClick = { attempt += 1 }) {
-                    Text("Retry")
+    fun openTerminal() {
+        showTerminal = true
+        if (!permissionAskedThisSession) {
+            permissionAskedThisSession = true
+            if (shouldRequestNotificationPermission(context)) {
+                val launched = runCatching {
+                    permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }.isSuccess
+                if (launched) {
+                    markNotificationPermissionAsked(context)
                 }
-            }
-
-            is InstallState.Installed -> {
-                Text(
-                    text = (if (current.upgraded) "Userland upgraded (" else "Userland ready (") +
-                        "${current.sha256.take(12)}…)",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                WorkspaceScreen(modifier = Modifier.weight(1f))
             }
         }
     }
+
+    if (showTerminal) {
+        TerminalScreen(
+            onExit = { showTerminal = false },
+            modifier = Modifier.fillMaxSize(),
+        )
+    } else {
+        AppShell(
+            installState = installState,
+            onRetry = { attempt += 1 },
+            onOpenTerminal = { openTerminal() },
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
+
+private const val WORKSPACE_PREFS = "workspace_ui"
+private const val KEY_NOTIFICATION_ASKED = "notification_permission_asked"
+
+private fun shouldRequestNotificationPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+    val granted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED
+    if (granted) return false
+    return !workspacePrefs(context).getBoolean(KEY_NOTIFICATION_ASKED, false)
+}
+
+private fun markNotificationPermissionAsked(context: Context) {
+    workspacePrefs(context).edit().putBoolean(KEY_NOTIFICATION_ASKED, true).apply()
+}
+
+private fun workspacePrefs(context: Context) =
+    context.applicationContext.getSharedPreferences(WORKSPACE_PREFS, Context.MODE_PRIVATE)
