@@ -452,9 +452,10 @@ fun TerminalPanel(modifier: Modifier = Modifier) {
                 }
             }
 
-            snapshot?.takeIf { it.exited }?.let { current ->
+            val exitedSnapshot = snapshot?.takeIf { it.exited }
+            if (exitedSnapshot != null) {
                 Text(
-                    text = "Session ended (${current.exitStatus.ifEmpty { "exited" }})",
+                    text = "Session ended (${exitedSnapshot.exitStatus.ifEmpty { "exited" }})",
                     color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodySmall,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
