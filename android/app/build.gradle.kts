@@ -10,6 +10,45 @@ val targetAbis = (providers.gradleProperty("antimatter.abis").orNull ?: "arm64-v
     .map { it.trim() }
     .filter { it.isNotEmpty() }
 
+// CI versionCode increases every GitHub Actions workflow run: 10000 + run number.
+// A committed gradle property can override it for local or special builds.
+val providedVersionCode = providers.gradleProperty("antimatter.versionCode").orNull
+val buildVersionCode = when {
+    providedVersionCode != null ->
+        providedVersionCode.toIntOrNull()
+            ?: throw org.gradle.api.GradleException("antimatter.versionCode must be an integer")
+    else ->
+        providers.environmentVariable("GITHUB_RUN_NUMBER").orNull
+            ?.toIntOrNull()
+            ?.let { 10000 + it }
+            ?: 1
+}
+if (buildVersionCode <= 0) {
+    throw org.gradle.api.GradleException("versionCode must be positive, got $buildVersionCode")
+}
+
+// Every CI debug build is signed with the permanent Antimatter debug keystore
+// supplied through environment variables after decoding GitHub Secrets into a
+// temporary directory. If none are set (e.g. local non-CI invocation), AGP's
+// default debug signing is left in place; partial configuration fails fast.
+val debugSigningEnvNames = listOf(
+    "ANTIMATTER_DEBUG_KEYSTORE",
+    "ANTIMATTER_DEBUG_KEYSTORE_PASSWORD",
+    "ANTIMATTER_DEBUG_KEY_ALIAS",
+    "ANTIMATTER_DEBUG_KEY_PASSWORD",
+)
+val debugSigningValues = debugSigningEnvNames.associateWith { name ->
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotEmpty() }
+}
+val debugSigningPresent = debugSigningValues.values.any { it != null }
+val debugSigningComplete = debugSigningValues.values.all { it != null }
+if (debugSigningPresent && !debugSigningComplete) {
+    val missing = debugSigningValues.filterValues { it == null }.keys.sorted()
+    throw org.gradle.api.GradleException(
+        "Incomplete permanent debug signing configuration; missing: ${missing.joinToString(", ")}"
+    )
+}
+
 android {
     namespace = "me.shadow.antimatter"
 
@@ -23,7 +62,7 @@ android {
         applicationId = "me.shadow.antimatter"
         minSdk = 26
         targetSdk = 28
-        versionCode = 1
+        versionCode = buildVersionCode
         versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -32,11 +71,26 @@ android {
         }
     }
 
+    signingConfigs {
+        if (debugSigningComplete) {
+            create("antimatterDebug") {
+                storeFile = file(debugSigningValues.getValue("ANTIMATTER_DEBUG_KEYSTORE")!!)
+                storeType = "PKCS12"
+                storePassword = debugSigningValues.getValue("ANTIMATTER_DEBUG_KEYSTORE_PASSWORD")!!
+                keyAlias = debugSigningValues.getValue("ANTIMATTER_DEBUG_KEY_ALIAS")!!
+                keyPassword = debugSigningValues.getValue("ANTIMATTER_DEBUG_KEY_PASSWORD")!!
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
         }
         debug {
+            if (debugSigningComplete) {
+                signingConfig = signingConfigs.getByName("antimatterDebug")
+            }
         }
     }
 

@@ -9,6 +9,12 @@ on:
 permissions:
   contents: read
 
+env:
+  # SHA-256 fingerprint of the permanent Antimatter debug signing certificate
+  # (CN=Antimatter Debug). Keep this pinned; changing the debug keystore must
+  # be a deliberate, reviewed change to this value.
+  EXPECTED_DEBUG_CERT_SHA256: dae886c0672ca945846ebd928078fc9f79662692e5151231c2aa0d088a9e6061
+
 jobs:
   rust-checks:
     name: Rust checks (fmt, clippy, test)
@@ -63,6 +69,10 @@ jobs:
     name: Build debug APK (Android)
     needs: rust-checks
     runs-on: ubuntu-latest
+    env:
+      ANTIMATTER_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+      ANTIMATTER_DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+      ANTIMATTER_DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -130,6 +140,18 @@ jobs:
           (cd android/app/src/main/assets && sha256sum -c bootstrap-aarch64.zip.sha256)
           ls -lh android/app/src/main/assets
 
+      - name: Decode permanent debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$DEBUG_KEYSTORE_BASE64" || { echo "DEBUG_KEYSTORE_BASE64 secret is not configured"; exit 1; }
+          umask 077
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/antimatter-debug.p12"
+          test -s "$RUNNER_TEMP/signing/antimatter-debug.p12"
+          echo "ANTIMATTER_DEBUG_KEYSTORE=$RUNNER_TEMP/signing/antimatter-debug.p12" >> "$GITHUB_ENV"
+
       - name: Build debug APK
         run: |
           "$GRADLE_HOME/bin/gradle" :android:app:assembleDebug --no-daemon --stacktrace --console=plain
@@ -137,6 +159,31 @@ jobs:
       - name: Run Android lint
         run: |
           "$GRADLE_HOME/bin/gradle" :android:app:lintDebug --no-daemon --stacktrace --console=plain
+
+      - name: Verify debug APK signing certificate and versionCode
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apksigner="$(find "$sdk/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          test -n "$apksigner" || { echo "apksigner not found under $sdk/build-tools"; exit 1; }
+          report="$RUNNER_TEMP/apksigner-debug-verify.txt"
+          "$apksigner" verify --verbose --print-certs "$apk" | tee "$report"
+          grep -q "certificate SHA-256 digest: $EXPECTED_DEBUG_CERT_SHA256" "$report"
+          bad_sha="$(grep "certificate SHA-256 digest:" "$report" | grep -vF "certificate SHA-256 digest: $EXPECTED_DEBUG_CERT_SHA256" || true)"
+          test -z "$bad_sha" || { echo "ERROR: debug APK is signed by an unexpected certificate"; exit 1; }
+          bad_dn="$(grep "certificate DN:" "$report" | grep -vE "certificate DN:.*CN=Antimatter Debug" || true)"
+          test -z "$bad_dn" || { echo "ERROR: debug APK signer DN does not match CN=Antimatter Debug"; exit 1; }
+          test -n "$(grep "certificate DN:" "$report")"
+          aapt2="$(find "$sdk/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)"
+          test -n "$aapt2" || { echo "aapt2 not found under $sdk/build-tools"; exit 1; }
+          badging="$("$aapt2" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -E "^package:" | head -n 1
+          expected_version_code=$((10000 + GITHUB_RUN_NUMBER))
+          printf '%s\n' "$badging" | grep -qE "^package:.*versionCode='$expected_version_code'" || {
+            echo "ERROR: expected versionCode $expected_version_code"
+            exit 1
+          }
 
       - name: Verify APK contains native library and bootstrap assets
         run: |
@@ -166,10 +213,18 @@ jobs:
             exit 1
           fi
 
+      - name: Remove decoded debug keystore
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"
+
   android-instrumented-test:
     name: Instrumented test (x86_64 emulator)
     needs: rust-checks
     runs-on: ubuntu-latest
+    env:
+      ANTIMATTER_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
+      ANTIMATTER_DEBUG_KEY_ALIAS: ${{ secrets.DEBUG_KEY_ALIAS }}
+      ANTIMATTER_DEBUG_KEY_PASSWORD: ${{ secrets.DEBUG_KEY_PASSWORD }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -238,6 +293,18 @@ jobs:
           (cd android/app/src/main/assets && sha256sum -c bootstrap-aarch64.zip.sha256)
           ls -lh android/app/src/main/assets
 
+      - name: Decode permanent debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          test -n "$DEBUG_KEYSTORE_BASE64" || { echo "DEBUG_KEYSTORE_BASE64 secret is not configured"; exit 1; }
+          umask 077
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/antimatter-debug.p12"
+          test -s "$RUNNER_TEMP/signing/antimatter-debug.p12"
+          echo "ANTIMATTER_DEBUG_KEYSTORE=$RUNNER_TEMP/signing/antimatter-debug.p12" >> "$GITHUB_ENV"
+
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -256,6 +323,32 @@ jobs:
           # Gradle invocation below must stay on a single line.
           script: '"$GRADLE_HOME/bin/gradle" :android:app:connectedDebugAndroidTest --no-daemon --stacktrace --console=plain -Pantimatter.abis=x86_64 -Pandroid.testInstrumentationRunnerArguments.clearPackageData=true'
 
+      - name: Verify instrumented-test debug APK signing certificate and versionCode
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          test -f "$apk" || { echo "ERROR: debug APK not found at $apk"; exit 1; }
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          apksigner="$(find "$sdk/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1)"
+          test -n "$apksigner" || { echo "apksigner not found under $sdk/build-tools"; exit 1; }
+          report="$RUNNER_TEMP/apksigner-debug-verify.txt"
+          "$apksigner" verify --verbose --print-certs "$apk" | tee "$report"
+          grep -q "certificate SHA-256 digest: $EXPECTED_DEBUG_CERT_SHA256" "$report"
+          bad_sha="$(grep "certificate SHA-256 digest:" "$report" | grep -vF "certificate SHA-256 digest: $EXPECTED_DEBUG_CERT_SHA256" || true)"
+          test -z "$bad_sha" || { echo "ERROR: debug APK is signed by an unexpected certificate"; exit 1; }
+          bad_dn="$(grep "certificate DN:" "$report" | grep -vE "certificate DN:.*CN=Antimatter Debug" || true)"
+          test -z "$bad_dn" || { echo "ERROR: debug APK signer DN does not match CN=Antimatter Debug"; exit 1; }
+          test -n "$(grep "certificate DN:" "$report")"
+          aapt2="$(find "$sdk/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1)"
+          test -n "$aapt2" || { echo "aapt2 not found under $sdk/build-tools"; exit 1; }
+          badging="$("$aapt2" dump badging "$apk")"
+          printf '%s\n' "$badging" | grep -E "^package:" | head -n 1
+          expected_version_code=$((10000 + GITHUB_RUN_NUMBER))
+          printf '%s\n' "$badging" | grep -qE "^package:.*versionCode='$expected_version_code'" || {
+            echo "ERROR: expected versionCode $expected_version_code"
+            exit 1
+          }
+
       - name: Upload test results
         if: always()
         uses: actions/upload-artifact@v7.0.2
@@ -265,3 +358,7 @@ jobs:
             android/app/build/outputs/androidTest-results/
             android/app/build/reports/androidTests/connected/
           retention-days: 7
+
+      - name: Remove decoded debug keystore
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/signing"
