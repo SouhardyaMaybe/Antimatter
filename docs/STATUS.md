@@ -10,11 +10,11 @@
 | Rust core with UniFFI | CI verified | `hello()` exported via `#[uniffi::export]`, `uniffi::setup_scaffolding!()`, unit test passes |
 | UniFFI Kotlin bindings | CI verified | Generated in CI from built `libantimatter.so`; not committed |
 | MainActivity (Compose + Material 3) | CI verified | `ComponentActivity` + `setContent`, Material 3 theme, shows `hello()` |
-| Debug APK build | CI verified | `antimatter-debug-apk` artifact (20 MB) |
+| Debug APK build | CI verified | `antimatter-debug-apk` artifact |
 | Android lint | CI verified | `lintDebug` green (spec-mandated `targetSdk 28` check disabled explicitly) |
 | APK contains arm64-v8a .so | CI verified | `lib/arm64-v8a/libantimatter.so` verified in build step |
-| Instrumented test | CI verified | API 28 x86_64 emulator; `MainActivityTest.testRustTextAppears` 1 test, 0 failures, 0 skipped; asserts UI shows "Hello from Antimatter" from Rust via UniFFI |
-| Rust fmt/clippy/test | CI verified | `cargo fmt --check`, `clippy -D warnings`, 1 test passed |
+| Instrumented test | CI verified | API 28 x86_64 emulator; Rust greeting and unsupported-ABI tests pass |
+| Rust fmt/clippy/test | CI verified | `cargo fmt --check`, `clippy -D warnings`, tests passed |
 | Cargo.lock generation | CI verified | Generated and committed by workflow (`8ca90bd`); subsequent run reports up to date |
 
 **Not yet device-tested.** Needs testing on a real arm64 device.
@@ -26,30 +26,40 @@
 
 ## Phase 2: Bootstrap
 
-**Status: CI verified on the x86_64 emulator and build runners — Bootstrap pipeline run [52086786198](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/52086786198) on commit `78b9375` and app integration run [52088158957](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/52088158957) on commit `a0ffaf8` (2026-12-27) passed all jobs (Bootstrap rerun [52088158871](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/52088158871) on `a0ffaf8` also green).**
+**Status: CI verified on the x86_64 emulator and build runners — Bootstrap pipeline run [52256889464](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/52256889464) on commit `da7de2a` (2026-12-28) passed all 15 jobs (plan, 11 tiers, assemble/sign/Pages/release publish, deploy-pages, live verify), and app build/lint/emulator run [52256889417](https://github.com/SouhardyaMaybe/Antimatter/actions/runs/52256889417) on `da7de2a` passed all 3 jobs.**
 
-**Needs device test.** The arm64 install, smoke test, clean-environment command execution, rollback and retry paths cannot run on the x86_64 CI emulator and must be verified on a physical arm64 Android device before `nodejs-lts` and the remaining packages are added.
+**Needs device test.** The arm64 install/upgrade, smoke test, clean-environment command execution, rollback/retry, and on-device `apt-get`/`dpkg` paths cannot run on the x86_64 CI emulator and must be verified on a physical arm64 Android device.
 
 | Feature | Status | Notes |
 |---------|--------|-------|
-| Minimal userland build | CI verified | `bootstrap.yml`: plan + tier 1-4 + assemble + publish + verify all green. Built from pinned termux-packages for `me.shadow.antimatter`, aarch64, no prebuilt binaries, no prefix rewriting |
-| Published bootstrap release | CI verified | Prerelease tag `bootstrap`: `bootstrap-aarch64.zip` (30,962,215 bytes, SHA-256 `e894dbb949a018271ff0515fa789286eec519428d9281905ed225c8732791f95`) + `.sha256`; 28 expected deb packages (mains), 2,238 regular files, 1,126 symlinks, 96 AArch64 ELF files, 42 rewritten scripts |
-| No `com.termux` paths | CI verified | Assemble and independent verify jobs fail on any literal `com.termux` path, symlink target, or file byte; scan passed on published asset |
-| App first-run installer | CI verified (build/lint); **needs device test** | SHA-256 sidecar check, extraction to `files/usr.staging`, permissions/symlinks, atomic swap via `files/usr.old`, smoke test (`bash`, `git`, `curl`, `ls`), rollback, retry, marker; compiles and lints in CI; arm64 execution must be tested on device |
-| Clean command environment | CI verified (build/lint); **needs device test** | `HOME`, `PREFIX`, `PATH`, `TMPDIR`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE`; command execution must be tested on device |
+| Expanded userland build | CI verified | 96 debs = 88 main packages + 8 subpackages built from pinned termux-packages for `me.shadow.antimatter`, aarch64, no prebuilt binaries, no prefix rewriting. Roots: `bash`, `coreutils`, `git`, `curl`, `ca-certificates`, `dash`, `termux-licenses`, `nodejs-lts`, `python`, `openssh`, `ripgrep`, `make`, `tar`, `unzip`, `grep`, `sed`, `gawk`, `findutils`, `apt`, `dpkg`; `termux-tools` excluded. All 11 tiers built from source in run `52104253978` and completed cached in run `52256889464` |
+| Published bootstrap release | CI verified | Rolling prerelease `bootstrap`: `bootstrap-aarch64.zip` (123,773,147 bytes, SHA-256 `6c1d74ab47d63e297c338a20b1020b8cb1262a80814312422fb0dd83aba6bc83`) + `.sha256`; 10,448 regular files, 466 directories, 2,662 symlinks, 411 AArch64 ELF files, 154 rewritten scripts, 96 seeded dpkg packages. Uncompressed 347.6 MB (largest entry 46.5 MB), within the app's 512 MiB total / 128 MiB entry limits |
+| Signed APT repository | CI verified; on-device apt needs device test | GitHub Pages <https://souhardyamaybe.github.io/Antimatter/apt>, suite `stable`, component `main`, architecture `aarch64`: 96 debs (75,255,876 bytes), signed `InRelease`/`Release.gpg` verified with committed keyring fingerprint `4EE773B88E983D6ADE54C70B20C9C96A6E7D847C`. Private key only in GitHub Secrets; public key at `bootstrap/apt/antimatter-archive-keyring.gpg`. Live verify job and independent local `verify_apt_repo.py` pass; local `apt-get update`, `check`, `-s upgrade`, and simulated reinstall of roots against the real repo/dpkg status passed on host |
+| APT configuration and dpkg seed | CI verified in archive; needs device test | Archive `etc/apt/sources.list` points only at the Antimatter Pages repo using the committed keyring; no Termux repos/keys. Seeded `var/lib/dpkg/status` has 96 installed stanzas; `available` and per-package `info/` lists, md5sums, conffiles, scripts included; verifier rejects any `termux-tools` dependency |
+| Empty directories and TLS symlink | CI verified in archive; needs device test | `DIRECTORIES.txt` lists 466 directories created with mode `0700`, including `etc/tls/certs` so `etc/tls-3/certs -> ../tls/certs` resolves. Verifier checks all relative symlinks resolve (intermediate-component aware) and all required dirs exist |
+| No `com.termux` paths or bytes | CI verified | Assemble and independent verify jobs fail on any literal `com.termux` path, symlink target, or file byte; `termux-keyring` payload and compile-time-only `termux-auth.h` header pruned; published asset scan passed |
+| App installer and upgrade flow | CI verified (build/lint); **needs device test** | Verifies SHA-256, extracts to `files/usr.staging`, creates directories, applies permissions/symlinks, swaps via `files/usr.old`, runs expanded smoke test (all added tools plus dirs/APT/dpkg checks), rolls back on failure, reports "Userland upgraded" with progress when marker differs; `files/home` and projects untouched. CI cannot execute arm64 binaries; arm64 install/upgrade/rollback must be tested on device |
+| Clean command environment | CI verified (build + emulator contract tests); **needs device test** | Exact 7 variables (`HOME`, `PREFIX`, `PATH`, `TMPDIR`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE`). `RuntimeContractTest` passed on API 28 x86_64 emulator (clean env keys and `/system/bin/sh` output match contract); bundled-bash execution must be tested on device |
 | Temporary command screen | CI verified (build/lint); **needs device test** | Type a command, output shown; 30 s timeout, 64 KiB cap |
-| Debug APK contents | CI verified | Run 52088158957: `app-debug.apk` (50,742,049 bytes) contains `lib/arm64-v8a/libantimatter.so`, `assets/bootstrap-aarch64.zip`, `assets/bootstrap-aarch64.zip.sha256`; fetch step passed `sha256sum -c` |
-| Unsupported ABI fallback | CI verified | x86_64 API 28 emulator run 52088158957: 2 tests, 0 failures, 0 skipped — `testRustTextAppears` (greeting from Rust) and `testUnsupportedAbiDegradesGracefully` (unsupported message, no arm64 execution) |
+| Debug APK and bootstrap asset packaging | CI verified | Run `52256889417` passed Rust checks, debug APK/lint, and instrumented tests; `build.yml` fetches and `sha256sum -c` verifies the published bootstrap assets before packaging them into `app-debug.apk` and checks `lib/arm64-v8a/libantimatter.so` plus both assets are present. Push-triggered CI after the expanded release publish re-verifies the new archive (see Actions) |
+| Unsupported ABI fallback | CI verified | x86_64 API 28 emulator run `52256889417`: 4 tests, 0 failures, 0 skipped — `testRustTextAppears`, `testUnsupportedAbiDegradesGracefully`, `RuntimeContractTest.cleanEnvironmentHasOnlyContractVariables`, `RuntimeContractTest.commandRunnerPassesOnlyCleanEnvironment` |
 | Signing workflow | Prepared, not run end-to-end | Keystore backup outside repo; base64 + passwords in GitHub Secrets; PKCS12 parsed and cert fingerprint validated locally; `release.yml` decodes to `KEYSTORE_PATH`, signs with PKCS12 props, removes decoded file, verifies DN + SHA-256 with `apksigner`. Tag-triggered release run is out of scope until requested |
 
+**Known limitation:** An app update replaces the entire `files/usr` prefix with the bundled userland. `files/home` and projects are preserved, but packages installed later with `apt`/`dpkg` beyond the bundled 96 are not yet carried across app updates.
+
 ### Phase 2 device test checklist
-- [ ] Build/install the arm64 debug APK from CI (`antimatter-debug-apk`) on an arm64 device (Android 8.0+)
-- [ ] Launch Antimatter; first-run install should show progress and finish with "Userland ready"
-- [ ] In the command screen run `echo hello`, `bash --version`, `git --version`, `curl --version`, `ls --version`
-- [ ] Confirm network access with `curl -fsS https://example.com >/dev/null && echo ok`
-- [ ] Kill and relaunch the app; confirm install is skipped (marker match) and command screen works
-- [ ] Confirm "Hello from Antimatter" remains visible
-- [ ] Report results before `nodejs-lts` and the rest of the package list are added
+- [ ] On the previously verified minimal arm64 install, open the command screen and create preservation markers: `mkdir -p ~/projects/demo && echo keep-home > ~/keep.txt && echo keep-project > ~/projects/demo/keep.txt`
+- [ ] Install the updated arm64 debug APK from CI (`antimatter-debug-apk`) over the existing app without uninstalling
+- [ ] Launch Antimatter; upgrade progress should appear and finish with "Userland upgraded (`6c1d74ab47d6`…)"
+- [ ] Confirm home/projects survived: `cat ~/keep.txt ~/projects/demo/keep.txt`
+- [ ] Check added tools: `node --version`, `python3 --version`, `ssh -V`, `rg --version`, `make --version`, `tar --version`, `unzip -v`, `grep --version`, `sed --version`, `gawk --version`, `find --version`, `apt --version`, `apt-get --version`, `dpkg --version`
+- [ ] Check directories/TLS/APT/dpkg seed: `test -d "$PREFIX/etc/tls/certs" && test -d "$PREFIX/etc/tls-3/certs" && echo dirs-ok`; `grep -n . "$PREFIX/etc/apt/sources.list"` shows only the Antimatter Pages repo; `grep -c '^Package: ' "$PREFIX/var/lib/dpkg/status"` prints `96`; `dpkg --audit` prints nothing; `dpkg -s apt`
+- [ ] Check network: `curl -fsS https://example.com >/dev/null && echo net-ok`
+- [ ] Check signed APT repository on device: `apt-get update` succeeds; `apt-cache policy apt nodejs-lts python` shows the Pages repo; `apt-get -s upgrade` reports 0 upgraded/0 newly installed; `apt-get -s install --reinstall ripgrep` resolves cleanly
+- [ ] Optional but recommended: real apt/dpkg round-trip: `apt-get install --reinstall ripgrep` succeeds and `dpkg -s ripgrep` shows installed
+- [ ] Kill and relaunch the app; status should show "Userland ready (`6c1d74ab47d6`…)" and install should be skipped
+- [ ] Confirm "Hello from Antimatter" remains visible and the temporary command screen still works
+- [ ] Report results (including any apt/dpkg or upgrade issues) before starting Phase 3
 
 ## Phases 3-7
 

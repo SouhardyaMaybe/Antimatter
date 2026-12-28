@@ -19,30 +19,32 @@ Antimatter is an autonomous AI development environment for Android. It runs a Ru
 
 ## Bootstrap userland (Phase 2)
 
-A minimal aarch64 userland (`bash`, `coreutils`, `git`, `curl`, `ca-certificates`, plus `dash` for `/bin/sh`, `termux-licenses` for license texts, and their runtime dependency closure) is built from source in CI from pinned [termux-packages](https://github.com/termux/termux-packages) for the app package `me.shadow.antimatter` under `/data/data/me.shadow.antimatter/files/usr`. No prebuilt Termux binaries are downloaded and no prefixes are rewritten.
+A full aarch64 userland is built from source in CI from pinned [termux-packages](https://github.com/SouhardyaMaybe/Antimatter/blob/main/bootstrap/termux-packages.commit) for the app package `me.shadow.antimatter` under `/data/data/me.shadow.antimatter/files/usr`. The roots are `bash`, `coreutils`, `git`, `curl`, `ca-certificates`, `dash` (provides `/bin/sh`), `termux-licenses`, `nodejs-lts`, `python`, `openssh`, `ripgrep`, `make`, `tar`, `unzip`, `grep`, `sed`, `gawk`, `findutils`, `apt`, and `dpkg`, plus their runtime closure: **96 `.deb` packages** (88 main packages and 8 subpackages). No prebuilt Termux binaries are downloaded and no prefixes are rewritten; `termux-tools` is excluded.
 
-- `bootstrap.yml` builds tiers 1-4 of packages in the pinned package-builder image, publishes `bootstrap-aarch64.zip` + `bootstrap-aarch64.zip.sha256` on the rolling `bootstrap` prerelease, and verifies the published assets in a separate job (including failing on any `com.termux` path/byte in the archive).
-- On first launch on an arm64 device, the app verifies the bundled archive's SHA-256, extracts into `files/usr.staging`, applies permissions and symlinks, swaps it atomically into `files/usr`, runs a smoke test (`bash`, `git`, `curl`, `ls`) and rolls back on failure; the UI shows install progress and a Retry button on failure (retryable).
+- `.github/workflows/bootstrap.yml` builds the 96 packages in 11 dependency-ordered tiers inside the pinned package-builder image, assembles `bootstrap-aarch64.zip` deterministically, builds and signs the APT repository, publishes `bootstrap-aarch64.zip` + `bootstrap-aarch64.zip.sha256` on the rolling `bootstrap` prerelease, deploys the APT repository to GitHub Pages at <https://souhardyamaybe.github.io/Antimatter/apt>, and independently verifies the published archive and live signed repository. Both build and verify fail on any `com.termux` path or byte in the archive.
+- The archive contains the prefix payload plus `PERMISSIONS.txt`, `SYMLINKS.txt`, and `DIRECTORIES.txt` (466 directories, including `etc/tls/certs`, so the `etc/tls-3/certs -> ../tls/certs` symlink is not dangling), injected Antimatter-only `etc/apt/sources.list`, the public APT keyring, and seeded `dpkg` status/info files for all 96 packages. APT is pointed only at Antimatter's signed repository, never at Termux repositories; the APT signing private key lives only in GitHub Secrets and the public key is committed under `bootstrap/apt/`.
+- On first launch on an arm64 device, the app verifies the bundled archive's SHA-256, extracts into `files/usr.staging`, applies permissions, symlinks, and directories, swaps it atomically into `files/usr`, runs a smoke test covering the installed tools, and rolls back on failure. When the bundled archive differs from the installed marker (for example after an app update), the same flow upgrades the userland and reports upgrade progress; `files/home` and projects are never touched.
 - Commands run through the bundled `bash` with a clean environment:
   `HOME=.../files/home`, `PREFIX=.../files/usr`, `PATH=.../files/usr/bin:/system/bin`, `TMPDIR=.../files/usr/tmp`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE=.../files/usr/etc/tls/cert.pem`.
 - A temporary command screen lets you type a command and see its output (30 s timeout, 64 KiB output cap).
+- Because an upgrade replaces the whole userland prefix, future app updates currently preserve `files/home` and projects but not packages installed outside the bundled set with `apt`/`dpkg`.
 
 On non-arm64 devices (including the x86_64 CI emulator), no userland is installed or executed; the app shows an unsupported-ABI message and keeps "Hello from Antimatter" visible.
 
-`nodejs-lts` and the remaining packages are added only after this minimal bootstrap is verified on a physical arm64 device.
-
-See [bootstrap/README.md](bootstrap/README.md) for the build scripts, package list, archive format, runtime environment, and source/licensing details.
+See [bootstrap/README.md](bootstrap/README.md) for the build scripts, package list, APT repository details, archive format, runtime environment, and source/licensing details, and [docs/STATUS.md](docs/STATUS.md) for verification status and the device checklist.
 
 ## Signing
 
 Release builds (`release.yml`, tag `v*`) sign the APK with a PKCS12 keystore stored base64-encoded in GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`). The workflow decodes it into `$RUNNER_TEMP/signing/` (never into the repository), signs via AGP injected signing properties, removes the decoded file, and verifies the APK with `apksigner`. The keystore backup is kept outside the repository and is not committed.
+
+The APT repository is signed with a dedicated GPG key stored only in GitHub Secrets (`APT_REPO_GPG_PRIVATE_KEY`, `APT_REPO_GPG_PASSPHRASE`). Its public keyring is committed at `bootstrap/apt/antimatter-archive-keyring.gpg`.
 
 ## Build
 
 All builds run in GitHub Actions. Locally, only edit files and run git/gh commands.
 
 - `build.yml` — push/PR: fmt, clippy, tests, lint, debug APK, instrumented emulator test
-- `bootstrap.yml` — manual/on package-list change: builds userland, publishes release asset + SHA-256
+- `bootstrap.yml` — manual/on package-list change: builds userland, APT repo and Pages site, publishes release asset + SHA-256, and verifies both published outputs
 - `release.yml` — tag v*: signed release APK + checksums
 
 ## Status
@@ -51,4 +53,4 @@ See [docs/STATUS.md](docs/STATUS.md) for current phase status and [docs/ARCHITEC
 
 ## License
 
-See individual component licenses. Much of the userland is GPL; notices and source/build scripts are included in [bootstrap/](bootstrap/README.md) and in the archive's `share/LICENSES/`.
+See individual component licenses. Much of the userland is GPL; notices and source/build scripts are included in [bootstrap/](bootstrap/README.md) and in the archive's `share/LICENSES/` (25 license texts, including GPL-2.0, GPL-3.0, LGPL-2.1, LGPL-3.0, and AGPL-3.0).

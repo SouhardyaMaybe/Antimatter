@@ -1,45 +1,120 @@
-# Antimatter minimal bootstrap userland
+# Antimatter bootstrap userland and APT repository
 
 This directory contains the sources and CI build scripts for the Phase 2
-minimal bootstrap userland bundled with Antimatter:
+bootstrap userland bundled with Antimatter and its signed APT repository:
 
-- `bash`, `coreutils`, `git`, `curl`, `ca-certificates`, `dash` (provides
-  `/bin/sh`) and `termux-licenses` (license texts), plus their runtime
-  dependency closure.
+- Root packages: `bash`, `coreutils`, `git`, `curl`, `ca-certificates`,
+  `dash` (provides `/bin/sh`), `termux-licenses`, `nodejs-lts`, `python`,
+  `openssh`, `ripgrep`, `make`, `tar`, `unzip`, `grep`, `sed`, `gawk`,
+  `findutils`, `apt`, and `dpkg`, plus their runtime dependency closure:
+  **96 `.deb` packages** (88 main packages and 8 subpackages). `termux-tools`
+  is deliberately excluded.
 - Built from source with [termux-packages](https://github.com/termux/termux-packages)
-  for the app package `me.shadow.antimatter` and installed under
+  at the commit in `termux-packages.commit` for the app package
+  `me.shadow.antimatter` and installed under
   `/data/data/me.shadow.antimatter/files/usr`.
 - No prebuilt Termux binaries are downloaded or prefix-rewritten.
+- The built packages are also published in a signed APT repository on GitHub
+  Pages at <https://souhardyamaybe.github.io/Antimatter/apt>. The app's
+  `etc/apt/sources.list` points only at this repository.
 
-`nodejs-lts` and the remaining Phase 2 packages are added only after this
-minimal bootstrap has been verified on a real arm64 device.
+## Build and signing flow
+
+`.github/workflows/bootstrap.yml` runs:
+
+1. `plan`: resolves the dependency closure from the pinned termux-packages
+   checkout, validates the 11 build tiers, and computes the cache input hash.
+2. `tier1`–`tier11`: builds each tier in the pinned package-builder image (one
+   reusable workflow job per tier), caching `ci-data` state between tiers.
+   `nodejs-lts` is isolated in tier 5 because its source build takes over two
+   hours on a cold cache; the other tiers cover base libraries,
+   bash/openssl, coreutils/network libs/libcurl, git, dpkg/openssh/curl
+   components, python, git-adjacent libs, docbook/gnutls/libxslt,
+   docbook-xsl/gnupg, and apt.
+3. `assemble`: assembles the deterministic bootstrap archive, injects the
+   Antimatter APT configuration and keyring, seeds dpkg metadata, builds the
+   APT repository, signs it, verifies both outputs locally, uploads the Pages
+   artifact, and publishes the rolling prerelease assets.
+4. `deploy-pages`: deploys the signed repository to GitHub Pages.
+5. `verify`: independently downloads the published release assets and verifies
+   them, then verifies the live signed APT repository and every included deb.
+
+Local patches in `bootstrap/patches/` are applied on the host checkout by
+`run-package-builder.sh` before the container starts (the restricted AppArmor
+profile does not allow writing the source tree inside the container):
+
+- `bash-remove-termux-tools-dependency.patch` removes bash's runtime
+  dependency on the excluded `termux-tools` package.
+- `openssh-sv-ssh-agent-remove-termux-path.patch` removes a `com.termux` path
+  from an OpenSSH service comment.
+
+## APT repository
+
+- Base URL: <https://souhardyamaybe.github.io/Antimatter/apt>
+- Suite/component/architecture: `stable main aarch64`
+- Layout: `pool/main/<package>/<deb>` plus
+  `dists/stable/main/binary-aarch64/{Packages,Packages.gz}`,
+  `dists/stable/{Release,Release.gpg,InRelease}`, and a small `index.html`
+  page (all under `/apt` on the Pages site).
+- Signing: `sign_apt_repo.sh` imports `APT_REPO_GPG_PRIVATE_KEY` into a
+  temporary `GNUPGHOME`, uses `APT_REPO_GPG_PASSPHRASE` from GitHub Secrets,
+  and signs `Release` (clearsigned `InRelease` plus detached `Release.gpg`).
+  The private key and passphrase exist only in GitHub Secrets and a backup
+  outside the repository; the committed public keyring is
+  `apt/antimatter-archive-keyring.gpg` (fingerprint
+  `4EE773B88E983D6ADE54C70B20C9C96A6E7D847C`).
+- The archive's `etc/apt/sources.list` (mode `0600`) contains exactly:
+
+  ```
+  deb [signed-by=/data/data/me.shadow.antimatter/files/usr/etc/apt/trusted.gpg.d/antimatter-archive-keyring.gpg] https://souhardyamaybe.github.io/Antimatter/apt stable main
+  ```
+
+- No Termux repository entries or Termux keyring files are included.
+  `termux-keyring` payloads (`share/termux-keyring/`, `share/pacman/keyrings/`)
+  are pruned.
+- `var/lib/dpkg/status`, `var/lib/dpkg/available`, and per-package `info/`
+  metadata are seeded for all 96 packages so `dpkg` and `apt` recognize the
+  installed userland and can resolve upgrades/reinstalls from the signed
+  repository.
 
 ## Files
 
 | File | Purpose |
 |------|---------|
-| `packages.txt` | Root packages included in the minimal bootstrap |
+| `packages.txt` | Root packages included in the bootstrap userland |
 | `tiers.txt` | Validated build tiers (dependency order, one job per tier) |
 | `termux-packages.commit` | Pinned termux-packages commit built in CI |
 | `builder-image.txt` | Pinned `ghcr.io/termux/package-builder` image digest |
 | `termuxrc.sh` | Overrides termux-packages' app package/prefix to `me.shadow.antimatter` |
-| `resolve_packages.py` | Resolves the dependency closure from the pinned termux-packages checkout, validates `tiers.txt` and computes the cache input hash |
+| `patches/` | Local source patches applied on the host before building |
+| `resolve_packages.py` | Resolves the dependency closure from the pinned termux-packages checkout, validates `tiers.txt`, and computes the cache input hash |
 | `build-packages.sh` | Runs inside the builder container: installs `termuxrc.sh` and invokes `build-package.sh -s -a aarch64 -o /data/output` |
-| `run-package-builder.sh` | Host-side wrapper adding `/dev/fuse`, `CAP_SYS_ADMIN`, the upstream seccomp profile and the restricted AppArmor profile required by `fuse-overlayfs` |
-| `assemble.py` | Selects the expected `.deb`s, rejects unsafe/unexpected contents and any `com.termux` path or byte sequence, writes deterministic `bootstrap-aarch64.zip`, `SYMLINKS.txt`, `PERMISSIONS.txt` and the `.sha256` sidecar |
-| `verify_bootstrap.py` | Independently re-verifies the published release asset (SHA-256, zip integrity, metadata consistency, required files, AArch64 ELF headers, rewritten shebangs, no `com.termux` strings) |
+| `run-package-builder.sh` | Host-side wrapper applying local patches, then running the builder container with `/dev/fuse`, `CAP_SYS_ADMIN`, the upstream seccomp profile and the restricted AppArmor profile required by `fuse-overlayfs` |
+| `assemble.py` | Selects expected `.deb`s, rejects unsafe/unexpected contents and any `com.termux` path or byte sequence, injects APT/dpkg state, writes deterministic `bootstrap-aarch64.zip`, `SYMLINKS.txt`, `PERMISSIONS.txt`, `DIRECTORIES.txt`, and the `.sha256` sidecar |
+| `build_apt_repo.py` | Builds the unsigned APT repository (copying expected debs into the pool, generating `Packages`, `Packages.gz`, `Release`, and `index.html`) |
+| `sign_apt_repo.sh` | Signs `Release` as `InRelease` and `Release.gpg` using GitHub Secrets |
+| `verify_bootstrap.py` | Independently re-verifies the published release asset (SHA-256, zip integrity, metadata consistency, required files/directories, AArch64 ELF headers, rewritten shebangs, no `com.termux` strings, APT config and dpkg metadata consistency) |
+| `verify_apt_repo.py` | Verifies a local or live APT repository, its GPG signatures with the committed keyring, metadata, closure, and every deb hash/control |
+| `apt/antimatter-archive-keyring.gpg` | Public APT repository signing keyring |
 
 ## Archive format
 
 `bootstrap-aarch64.zip` unpacks relative to the prefix
 `/data/data/me.shadow.antimatter/files/usr`:
 
-- Regular files at their prefix-relative paths.
+- Regular files at their prefix-relative paths, including injected
+  `etc/apt/sources.list`, `etc/apt/trusted.gpg.d/antimatter-archive-keyring.gpg`,
+  and seeded dpkg metadata under `var/lib/dpkg/`.
 - `PERMISSIONS.txt`: `<4-digit octal> <path>` for every regular file.
 - `SYMLINKS.txt`: `<target>←<path>` for every symlink, where path is
   prefix-relative and target is relative or an allowed absolute path under the
   prefix or `/system/`.
-- Directories are not stored in the zip; the app creates them with mode `0700`.
+- `DIRECTORIES.txt`: prefix-relative directories (including empty runtime
+  directories such as `etc/tls/certs`, apt state/cache directories, dpkg state
+  directories, `tmp`, and `var/run`). There are no directory entries in the
+  zip itself; the app creates listed directories with mode `0700`.
+- The archive currently contains 10,448 regular files, 466 directories, 2,662
+  symlinks, and 96 seeded dpkg package records.
 
 The archive and its `.sha256` sidecar are published as assets of the rolling
 prerelease tag [`bootstrap`](https://github.com/SouhardyaMaybe/Antimatter/releases/tag/bootstrap)
@@ -61,19 +136,29 @@ SSL_CERT_FILE=/data/data/me.shadow.antimatter/files/usr/etc/tls/cert.pem
 ```
 
 On first run the app verifies the bundled archive's SHA-256, extracts it into
-`files/usr.staging`, applies permissions and symlinks, swaps it into
-`files/usr` atomically, runs a smoke test (`bash`, `git`, `curl`, `ls`), and
-rolls back to the previous prefix if the smoke test fails. The temporary
-command screen accepts a command, runs it through the bundled `bash` with the
-clean environment above, and shows its output.
+`files/usr.staging`, applies permissions, symlinks, and directories, swaps it
+into `files/usr` atomically, runs a smoke test covering the installed tools
+(`bash`, `git`, `curl`, `ls`, `node`, `python3`, `ssh`, `rg`, `make`, `tar`,
+`unzip`, `grep`, `sed`, `gawk`, `find`, `apt`, `apt-get`, `dpkg`, plus
+directory/APT/dpkg checks), and rolls back to the previous prefix if the smoke
+test fails. On an app update whose bundled archive SHA differs from the
+installed marker, the same flow upgrades the userland with upgrade progress
+and wording; `files/home` and projects are preserved (the rest of `files/usr`
+is replaced, so packages installed beyond the bundled closure are not yet
+preserved across app updates). The temporary command screen accepts a command,
+runs it through the bundled `bash` with the clean environment above, and shows
+its output.
 
 ## Licensing and source
 
 Antimatter's userland is built from open-source packages in termux-packages at
-the commit in `termux-packages.commit`; the exact build scripts and patches are
-those sources. The built archive includes license texts under
-`share/LICENSES/` (including `GPL-3.0.txt` for `bash`, `git` and other GPL
-components). Antimatter's own build scripts in this directory are provided to
-reproduce the build and to satisfy source-availability requirements for the
-GPL-licensed components. `Antimatter` itself is a separate application and is
-not affiliated with or endorsed by the Termux project.
+the commit in `termux-packages.commit`, plus the local patches in
+`patches/`; the exact build scripts and patches are those sources. The built
+archive includes license texts under `share/LICENSES/` (25 files, including
+`GPL-2.0.txt`, `GPL-3.0.txt`, `LGPL-2.1.txt`, `LGPL-3.0.txt`, and
+`AGPL-3.0.txt` for GPL-family components such as `bash`, `git`, `make`, `tar`,
+`grep`, `sed`, `gawk`, `findutils`, `dpkg`, `gnupg`, and `apt`). Antimatter's
+own build scripts in this directory are provided to reproduce the build and to
+satisfy source-availability requirements for the GPL-licensed components.
+`Antimatter` itself is a separate application and is not affiliated with or
+endorsed by the Termux project.
