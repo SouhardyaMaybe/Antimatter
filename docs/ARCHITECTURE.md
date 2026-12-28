@@ -4,9 +4,9 @@
 
 | Layer | Technology | Purpose |
 |-------|-----------|---------|
-| Core | Rust (tokio, reqwest+rustls, serde, rusqlite, tracing) | Agent loop, providers, tools, PTY, processes, storage |
-| Bridge | UniFFI 0.33 | Streaming events as typed callbacks between Rust and Kotlin |
-| UI/Android | Kotlin, Jetpack Compose, Material 3, coroutines | App UI, no WebView for app UI |
+| Core | Rust (`libc` PTY, `vt100` emulator; tokio, reqwest+rustls, serde, rusqlite, tracing planned) | Agent loop, providers, tools, PTY, processes, storage |
+| Bridge | UniFFI 0.33 | `hello` and the PTY terminal session API (typed records/errors) between Rust and Kotlin |
+| UI/Android | Kotlin, Jetpack Compose, Material 3, coroutines, DocumentFile 1.1.0 (SAF) | App UI, terminal and projects workspace, no WebView for app UI |
 | Native build | cargo-ndk, arm64-v8a only, LTO, strip, panic=unwind | Native library for Android |
 | Userland | termux-packages built from source for /data/data/me.shadow.antimatter/files/usr | Phase 2: bash, coreutils, git, curl, ca-certificates, dash, termux-licenses, nodejs-lts, python, openssh, ripgrep, make, tar, unzip, grep, sed, gawk, findutils, apt, dpkg (+ dependencies; 96 debs) |
 
@@ -20,8 +20,8 @@
 - **compileSdk**: latest stable — API 37.2 (`compileSdk { version = release(37) { minorApiLevel = 2 } }`; required by Compose UI 1.13.1, which needs compileSdk 37.1+)
 - **ABI**: arm64-v8a only (default builds). The instrumented-test job overrides this with `-Pantimatter.abis=x86_64` because GitHub-hosted runners are x86_64; the test-only x86_64 `.so` is never part of debug/release artifacts.
 - **Build system**: Gradle 9.9.4 + AGP 9.5.3 + built-in Kotlin (KGP 2.5.0 via `org.jetbrains.kotlin.plugin.compose` 2.5.0) + cargo-ndk 4.1.2 + UniFFI 0.33.0 bindgen, JDK 17
-- **UI dependencies**: Compose BOM 2026.12.00 (UI 1.13.1, Material 3 1.5.0), activity-compose 1.13.1, kotlinx-coroutines-android 1.11.0, JNA 5.19.1 (`@aar`)
-- **Rust crate**: `crate-type = ["lib", "cdylib"]`, `uniffi::setup_scaffolding!()`, `#[uniffi::export] pub fn hello() -> String`, proc-macro only (no UDL)
+- **UI dependencies**: Compose BOM 2026.12.00 (UI 1.13.1, Material 3 1.5.0), activity-compose 1.13.1, kotlinx-coroutines-android 1.11.0, JNA 5.19.1 (`@aar`), androidx.documentfile 1.1.0
+- **Rust crate**: `crate-type = ["lib", "cdylib"]`, `uniffi::setup_scaffolding!()`, `#[uniffi::export]` functions in `src/lib.rs` (`hello`) and `src/terminal.rs` (PTY sessions), proc-macro only (no UDL); dependencies `libc = "0.2"`, `vt100 = "0.18.1"`, `uniffi = "0.33.0"`
 - **UniFFI config**: `uniffi.toml` sets Kotlin package `me.shadow.antimatter.uniffi`, `cdylib_name = "antimatter"`, `java_8_compatible = true` (minSdk 26 < 28)
 - **Cargo.lock**: generated and committed by the `rust-checks` CI job; never generated locally (CI-only rule)
 
@@ -52,25 +52,52 @@ MainActivity (ComponentActivity + Compose Material 3)
     └── AntimatterScreen
             ├── runtime/Userland.kt           fixed paths, clean env, ABI check (arm64-v8a)
             ├── runtime/BootstrapInstaller.kt verify SHA-256, stage files/usr.staging,
-            │                                 validate/extract dirs, permissions, symlinks,
-            │                                 atomic swap via files/usr.old, smoke test,
-            │                                 rollback, marker files/bootstrap.sha256,
-            │                                 first-install and upgrade wording/progress
-            └── runtime/CommandRunner.kt      clean env, 30 s timeout, 64 KiB output cap
-                    └── runtime/CommandScreen temporary command input + output UI
+            │       │                         validate/extract dirs, permissions, symlinks,
+            │       │                         preserve extra installed packages
+            │       │                         (runtime/UserlandPreserver.kt), atomic swap
+            │       │                         via files/usr.old, smoke test, rollback,
+            │       │                         marker files/bootstrap.sha256, wording/progress
+            │       └── runtime/CommandRunner.kt clean env, 30 s timeout, 64 KiB output cap
+            │                                    (kept for runtime contract checks)
+            └── ui/WorkspaceScreen.kt         Terminal / Projects mode switch,
+                    │                         POST_NOTIFICATIONS request (API 33+)
+                    ├── terminal/TerminalScreen.kt (TerminalPanel)
+                    │       └── terminal/TerminalRepository.kt (tab StateFlow)
+                    │               ├── terminal/TerminalService.kt foreground service
+                    │               └── UniFFI terminal API → src/terminal.rs
+                    │                       libc::openpty + bundled bash PTY,
+                    │                       reader thread → vt100 parser/screen,
+                    │                       snapshots for Compose renderer
+                    └── workspace/ProjectsScreen.kt (ProjectsPanel)
+                            └── workspace/ProjectTransfer.kt
+                                    files/projects + SAF DocumentFile import/export
 ```
+
+The temporary `CommandScreen` was removed in Phase 3; the workspace terminal replaces it.
 
 ## Bootstrap Userland Runtime (Phase 2)
 
 - **Prefix**: `/data/data/me.shadow.antimatter/files/usr`; `HOME` `/data/data/me.shadow.antimatter/files/home`; `TMPDIR` `$PREFIX/tmp`; `SSL_CERT_FILE` `$PREFIX/etc/tls/cert.pem`.
 - **Archive**: `bootstrap-aarch64.zip` (assets in APK) contains prefix-relative regular files, `PERMISSIONS.txt` (`<4-digit octal> <path>`), `SYMLINKS.txt` (`<target>←<path>`), `DIRECTORIES.txt` (prefix-relative directory list, no zip directory entries), injected `etc/apt/sources.list` and `etc/apt/trusted.gpg.d/antimatter-archive-keyring.gpg`, and seeded dpkg metadata under `var/lib/dpkg/`. Its `.sha256` sidecar is verified by the app before extraction.
 - **Install/upgrade**: verify SHA-256, extract into `files/usr.staging` (validating relative paths, sizes, metadata consistency, safe symlink targets), apply modes with `Os.chmod`, symlinks with `Os.symlink`, and create all `DIRECTORIES.txt` directories (plus required runtime dirs) with mode `0700`. Move any existing `files/usr` to `files/usr.old`, atomically move staging to `files/usr`, run the smoke test (`bash --noprofile --norc -c` with the clean env: `git`, `curl`, `ls`, `node`, `python3`, `ssh`, `rg`, `make`, `tar`, `unzip`, `grep`, `sed`, `gawk`, `find`, `apt`, `apt-get`, `dpkg`, plus directory/symlink/APT/dpkg checks), then remove `usr.old` and write `files/bootstrap.sha256`; any failure removes the new prefix and restores `usr.old`. An interrupted swap is recovered on next launch, and the UI keeps a Retry button on failure.
-- **Upgrade vs first install**: if the marker differs from the bundled archive's SHA-256 (app update), the same staging/swap flow runs with upgrade progress and "Userland upgraded" status; `files/home` and projects are never modified. The rest of `files/usr` (including packages installed beyond the bundled closure) is replaced by the bundled userland.
+- **Upgrade vs first install**: if the marker differs from the bundled archive's SHA-256 (app update), the same staging/swap flow runs with upgrade progress and "Userland upgraded" status; `files/home` and projects are never modified. Before the swap, `UserlandPreserver` carries installed packages that are not part of the bundled 96 into the staging prefix so they survive app updates (see below).
 - **Already installed**: if `files/bootstrap.sha256` matches the bundled archive's SHA-256 and required files/directories exist, the install is skipped on subsequent launches and UI shows "Userland ready".
 - **Clean environment** for all userland commands: `HOME`, `PREFIX`, `PATH=$PREFIX/bin:/system/bin`, `TMPDIR`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE` only.
-- **ABI gating**: the installer and command screen are only used when `Build.SUPPORTED_ABIS` contains `arm64-v8a`. On the x86_64 CI emulator the app shows "Bootstrap userland requires arm64-v8a..." and never installs/executes userland binaries. Instrumented tests: `testRustTextAppears`, `testUnsupportedAbiDegradesGracefully`, and the two `RuntimeContractTest` clean-environment tests.
+- **ABI gating**: the installer and terminal workspace are only used when `Build.SUPPORTED_ABIS` contains `arm64-v8a`. On the x86_64 CI emulator the app shows "Bootstrap userland requires arm64-v8a..." and never installs/executes userland binaries. Instrumented tests cover the Rust greeting, unsupported-ABI degradation, pure-Kotlin terminal key/paste encoding, project/SAF copy helpers with local `file://` documents, and dpkg preservation helpers.
 - **APT repository**: signed with the committed public keyring `bootstrap/apt/antimatter-archive-keyring.gpg` (fingerprint `4EE773B88E983D6ADE54C70B20C9C96A6E7D847C`). The archive's `etc/apt/sources.list` contains only `deb [signed-by=/data/data/me.shadow.antimatter/files/usr/etc/apt/trusted.gpg.d/antimatter-archive-keyring.gpg] https://souhardyamaybe.github.io/Antimatter/apt stable main`. The private signing key and passphrase are stored only in GitHub Secrets; no Termux repositories or keyrings are present.
 - **Signing**: PKCS12 release keystore (generated with `openssl`, RSA 4096, alias `antimatter`, subject `CN=Antimatter Release, O=Antimatter, C=IN`) is stored base64 in GitHub Secrets outside the repo; `release.yml` decodes it to `$RUNNER_TEMP/signing/antimatter-release.p12`, sets `KEYSTORE_PATH`, signs with the `android.injected.signing.*` properties (including `store.type=PKCS12`), deletes the decoded keystore afterwards, and checks the signer certificate DN and SHA-256 digest with `apksigner`. Debug CI builds use the separate permanent debug PKCS12 keystore (`CN=Antimatter Debug`, alias `antimatter-debug`, SHA-256 `dae886c0672ca945846ebd928078fc9f79662692e5151231c2aa0d088a9e6061`) stored in GitHub Secrets (`DEBUG_KEYSTORE_BASE64`, `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`) outside the repo; `build.yml` decodes it into `$RUNNER_TEMP/signing/`, sets `ANTIMATTER_DEBUG_*` environment variables, fails on incomplete configuration, and verifies every debug APK against the pinned fingerprint. This replaces AGP's per-runner ephemeral debug key, which caused `INSTALL_FAILED_UPDATE_INCOMPATIBLE` package conflicts between CI debug builds.
+
+## Phase 3: PTY Terminal and Workspaces
+
+- **PTY sessions (Rust)**: `src/terminal.rs` creates a real PTY pair with `libc::openpty`, sets master/slave `FD_CLOEXEC`, attaches the slave to stdin/stdout/stderr of `/data/data/me.shadow.antimatter/files/usr/bin/bash -l`, clears the environment and sets exactly the seven contract variables (`HOME`, `PREFIX`, `PATH`, `TMPDIR`, `TERM=xterm-256color`, `LANG=C.UTF-8`, `SSL_CERT_FILE`), and in `pre_exec` resets signals/signal mask, calls `setsid()` and makes the slave the controlling terminal (`TIOCSCTTY`). The working directory defaults to `files/home`, must be an existing directory under `/data/data/me.shadow.antimatter/files`, rejects `..`/NUL, and is canonicalized under the canonical app files root. Interactive shells may of course define their own shell variables (such as `PWD`/`SHLVL`) after startup.
+- **Session liveness and close**: each session owns the child, PTY master, and a reader thread that feeds bytes to the emulator until EOF/error and records the exit status. Resize applies `TIOCSWINSZ` to the PTY and `Parser::set_size` to the screen. Closing sends `SIGHUP` to the foreground process group (`tcgetpgrp`) via `kill(-pgrp, SIGHUP)`, kills and reaps the child, and removes the session from the global manager. Sessions are separate from the activity and live in the app process, so they keep running while the app is backgrounded.
+- **Terminal emulation**: maintained `vt100` 0.18.1 (MIT; depends on `vte` 0.15.0 Apache-2.0/MIT and `unicode-width`) with a 2000-line scrollback. Snapshots expose rows of styled runs (16/256/RGB foreground/background, bold, dim, italic, underline, inverse, cursor cell), row/column count, cursor position/visibility, alternate screen, application-cursor and bracketed-paste modes, exit status, and scrollback length/offset. Full-screen programs use the alternate screen and do not pollute scrollback.
+- **UniFFI terminal API**: `create_terminal_session(rows, cols, cwd)`, `terminal_status`, `terminal_snapshot`, `terminal_write`, `terminal_resize`, `terminal_scroll`, `close_terminal_session`; flat `TerminalError` maps to nested subclasses of a Kotlin exception. Dimensions are validated (`1..=1000`).
+- **Android terminal UI**: `TerminalPanel` renders the grid with monospace cells, software/hardware keyboard input (Ctrl combinations with letter/punctuation keys, arrow keys honouring application-cursor mode, Enter/Backspace/Tab/Escape, soft-keyboard newlines normalized to `\r`), tap to focus/show keyboard without blocking `SelectionContainer` long-press selection, hidden sentinel `BasicTextField`, tabs (`+ Tab`, switch, close; closing the last tab opens a fresh shell), viewport-driven PTY resize (80x24 until measured), polling of status/snapshots at 80 ms, paging through scrollback (PgUp/PgDn and Keys menu), and an extra key row: Esc, Tab, Ctrl toggle, left/up/down/right arrows, Ctrl+C, Enter, Backspace, Paste, Copy, PgUp, PgDn, Keys. Copy copies visible rows; paste honours bracketed-paste mode and normalizes newlines.
+- **Foreground service and notifications**: `TerminalService` runs in the foreground while tabs exist (notification channel `terminal_sessions`, low importance, ongoing notification with session count and tap-to-open `MainActivity`), and stops when no tabs remain. `WorkspaceScreen` requests `POST_NOTIFICATIONS` once on Android 13+ and remembers the ask in SharedPreferences `workspace_ui`; denial hides the notification but terminal sessions still work. Android 8+ requires the foreground notification; the manifest declares `FOREGROUND_SERVICE` and `POST_NOTIFICATIONS` (no extra foreground-service type, matching targetSdk 28).
+- **Projects**: app-private `files/projects` created `0700` (never exposed as external storage). ProjectsScreen lists/creates projects with sanitized unique names, opens a project in a new terminal tab with that directory as cwd, and copies projects in/out through the Storage Access Framework (`OpenDocumentTree`). Import copies the picked tree recursively into a new `projects/<name>` directory and does not keep long-lived permission for the import tree. Export copies the project into a new uniquely named subdirectory of the picked tree (skipping symlinks), persists read/write permission for the export tree URI in SharedPreferences `workspace_picker` so "Export again" can reuse it, picks MIME type by file extension (falling back to `application/octet-stream`), and verifies/renames created files so names are preserved on providers that append extensions. `file://` local documents are supported for tests.
+- **Package preservation across app updates**: during a userland upgrade, `UserlandPreserver` parses old and new `var/lib/dpkg/status` and carries every installed package not present in the bundled set: its dpkg `info/` metadata (list, md5sums, conffiles, scripts, triggers, shlibs, symbols, templates, config), payload files/symlinks/directories listed in the package `.list`, appended status stanzas, and `var/lib/apt/extended_states` when missing in staging. Existing bundled files are never overwritten, so extra package files that collide with the bundle keep the bundled version. The bundled 96 packages (and upgrades of them) are always reset to the versions shipped in the app update. Preservation runs before the staging swap/smoke test, so a failure rolls back with the rest of the install.
+- **Deferred Phase 3 work (not implemented yet)**: section 4 P0 file tree/code editor with syntax highlighting, Git UI (clone/status/diff/commit/branch/push/pull), download/share files and zips from projects, and section 12 P0 sending selected terminal output to chat and showing/stopping agent background processes. These are tracked in `docs/STATUS.md`.
 
 ## Security
 

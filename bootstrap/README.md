@@ -123,7 +123,7 @@ by `.github/workflows/bootstrap.yml` (manual dispatch or changes under
 
 ## Runtime environment
 
-The app runs userland commands with only these environment variables:
+Antimatter starts userland processes (the installer smoke test, `CommandRunner`, and the PTY terminal launcher) with only these environment variables:
 
 ```
 HOME=/data/data/me.shadow.antimatter/files/home
@@ -143,11 +143,20 @@ into `files/usr` atomically, runs a smoke test covering the installed tools
 directory/APT/dpkg checks), and rolls back to the previous prefix if the smoke
 test fails. On an app update whose bundled archive SHA differs from the
 installed marker, the same flow upgrades the userland with upgrade progress
-and wording; `files/home` and projects are preserved (the rest of `files/usr`
-is replaced, so packages installed beyond the bundled closure are not yet
-preserved across app updates). The temporary command screen accepts a command,
-runs it through the bundled `bash` with the clean environment above, and shows
-its output.
+and wording; `files/home` and projects are preserved. Before swapping the new
+prefix into place, `UserlandPreserver` carries installed packages outside the
+bundled set into `files/usr.staging`: it copies their `var/lib/dpkg/info/`
+metadata (list, md5sums, conffiles, maintainer scripts, triggers, shlibs,
+symbols, templates, config), the payload files/symlinks/directories listed in
+`.list` without overwriting bundled files, appends their dpkg status stanzas,
+and keeps `var/lib/apt/extended_states` if missing. The bundled 96 packages are
+always reset to the versions shipped in the app update (local upgrades of
+bundled packages are not preserved), and extra package files that collide with
+bundled paths keep the bundled version. The Phase 3 terminal workspace replaces
+the former temporary command screen: it starts the bundled `bash -l` in a real
+PTY with the seven launcher environment variables above (the shell may add its
+own variables such as `PWD`/`SHLVL` afterwards) and stores projects under
+`files/projects`.
 
 ## Licensing and source
 
