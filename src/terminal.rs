@@ -22,7 +22,6 @@ use vt100::{Color, Parser, Screen};
 
 const ANDROID_FILES_ROOT: &str = "/data/data/me.shadow.antimatter/files";
 const ANDROID_PREFIX: &str = "/data/data/me.shadow.antimatter/files/usr";
-const ANDROID_PREFIX_BIN: &str = "/data/data/me.shadow.antimatter/files/usr/bin";
 const ANDROID_HOME: &str = "/data/data/me.shadow.antimatter/files/home";
 const ANDROID_TMPDIR: &str = "/data/data/me.shadow.antimatter/files/usr/tmp";
 const ANDROID_SSL_CERT_FILE: &str = "/data/data/me.shadow.antimatter/files/usr/etc/tls/cert.pem";
@@ -942,7 +941,7 @@ mod tests {
         let lang = env.iter().find(|(key, _)| key == "LANG").unwrap();
         assert_eq!(lang.1, "C.UTF-8");
         let path = env.iter().find(|(key, _)| key == "PATH").unwrap();
-        assert_eq!(path.1, format!("{ANDROID_PREFIX_BIN}:/system/bin"));
+        assert_eq!(path.1, format!("{ANDROID_PREFIX}/bin:/system/bin"));
     }
 
     #[test]
