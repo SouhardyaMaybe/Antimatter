@@ -37,13 +37,15 @@ See [bootstrap/README.md](bootstrap/README.md) for the build scripts, package li
 
 Release builds (`release.yml`, tag `v*`) sign the APK with a PKCS12 keystore stored base64-encoded in GitHub Secrets (`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`). The workflow decodes it into `$RUNNER_TEMP/signing/` (never into the repository), signs via AGP injected signing properties, removes the decoded file, and verifies the APK with `apksigner`. The keystore backup is kept outside the repository and is not committed.
 
+Debug builds (`build.yml`) use a separate permanent Antimatter debug keystore supplied through GitHub Secrets (`DEBUG_KEYSTORE_BASE64`, `DEBUG_KEYSTORE_PASSWORD`, `DEBUG_KEY_ALIAS`, `DEBUG_KEY_PASSWORD`). Both the debug-build and instrumented-test jobs decode it into `$RUNNER_TEMP/signing/`, sign the debug APK, delete the decoded keystore afterwards, and fail if the signing certificate SHA-256 is not the pinned fingerprint `dae886c0672ca945846ebd928078fc9f79662692e5151231c2aa0d088a9e6061` (DN `CN=Antimatter Debug`). CI builds use `versionCode = 10000 + GITHUB_RUN_NUMBER` (local builds default to `1`; override with `-Pantimatter.versionCode=<n>`), so each new CI debug APK has a higher versionCode than the previous one. Because the earlier CI debug APKs were signed with ephemeral per-runner debug keys, uninstall that old app once before installing the first permanently signed debug APK; subsequent debug builds update in place.
+
 The APT repository is signed with a dedicated GPG key stored only in GitHub Secrets (`APT_REPO_GPG_PRIVATE_KEY`, `APT_REPO_GPG_PASSPHRASE`). Its public keyring is committed at `bootstrap/apt/antimatter-archive-keyring.gpg`.
 
 ## Build
 
 All builds run in GitHub Actions. Locally, only edit files and run git/gh commands.
 
-- `build.yml` — push/PR: fmt, clippy, tests, lint, debug APK, instrumented emulator test
+- `build.yml` — push/PR: fmt, clippy, tests, lint, permanently signed debug APK with pinned certificate/versionCode checks, instrumented emulator test
 - `bootstrap.yml` — manual/on package-list change: builds userland, APT repo and Pages site, publishes release asset + SHA-256, and verifies both published outputs
 - `release.yml` — tag v*: signed release APK + checksums
 
