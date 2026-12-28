@@ -15,6 +15,7 @@ object Userland {
     const val FILES_DIR = "$DATA_DIR/files"
     const val PREFIX = "$FILES_DIR/usr"
     const val HOME = "$FILES_DIR/home"
+    const val PROJECTS = "$FILES_DIR/projects"
     const val PREFIX_BIN = "$PREFIX/bin"
     const val TMPDIR = "$PREFIX/tmp"
     const val SSL_CERT_FILE = "$PREFIX/etc/tls/cert.pem"
@@ -48,5 +49,6 @@ object Userland {
     fun filesDir(): File = File(FILES_DIR)
     fun prefixDir(): File = File(PREFIX)
     fun homeDir(): File = File(HOME)
+    fun projectsDir(): File = File(PROJECTS)
     fun tmpDir(): File = File(TMPDIR)
 }

@@ -128,6 +128,13 @@ class BootstrapInstaller(private val context: Context) {
 
             ensureDirectory0700(File(stagingDir, "tmp"))
             ensureDirectory0700(Userland.homeDir())
+            ensureDirectory0700(Userland.projectsDir())
+
+            onProgress(
+                0.72f,
+                if (upgrading) "Preserving installed packages" else "Preparing userland",
+            )
+            UserlandPreserver.preserveExtraPackages(prefixDir, stagingDir)
 
             onProgress(0.78f, if (upgrading) "Upgrading userland" else "Installing userland")
             deleteTree(oldDir)
@@ -547,6 +554,7 @@ class BootstrapInstaller(private val context: Context) {
         ensureDirectory0700(Userland.filesDir())
         ensureDirectory0700(Userland.prefixDir())
         ensureDirectory0700(Userland.homeDir())
+        ensureDirectory0700(Userland.projectsDir())
         for (relative in REQUIRED_DIRECTORIES) {
             ensureDirectory0700(File(Userland.PREFIX, relative))
         }

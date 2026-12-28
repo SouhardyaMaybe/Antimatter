@@ -1,5 +1,7 @@
 //! Antimatter core library.
 
+pub mod terminal;
+
 uniffi::setup_scaffolding!();
 
 /// Returns the greeting shown by the Antimatter app.
