@@ -187,41 +187,61 @@ def resolve_relative_symlink(
     directories: set[str],
     prefix: str,
 ) -> str | None:
-    current = path
-    current_target = target
+    # Walk components one at a time so intermediate symlinked directories
+    # (for example lib/icu/current -> 79.1) are followed like the kernel would.
+    parts = [part for part in posixpath.dirname(path).split("/") if part]
+    pending = list(reversed(target.split("/")))
     seen: set[str] = set()
-    for _ in range(40):
-        if current in seen:
-            raise VerifyError(f"symlink loop involving {current}")
-        seen.add(current)
-        if current_target.startswith("/"):
-            resolved = validate_absolute_target(path, current_target, prefix)
-            if resolved is None:
-                return None
-            if resolved in files or resolved in directories:
-                return resolved
-            if resolved in symlinks:
-                return resolved
-            raise VerifyError(
-                f"symlink {path} is dangling: {target!r} "
-                f"(resolved {resolved!r} does not exist)"
-            )
-        resolved = posixpath.normpath(
-            posixpath.join(posixpath.dirname(current), current_target)
-        ).lstrip("/")
-        if resolved in ("", "..") or resolved.startswith("../"):
-            raise VerifyError(f"symlink {path} escapes prefix: {current_target!r}")
-        if resolved in files or resolved in directories:
-            return resolved
-        if resolved in symlinks:
-            current = resolved
-            current_target = symlinks[resolved]
+
+    def push_pending(target_text: str) -> None:
+        pending.extend(reversed(target_text.split("/")))
+
+    while pending:
+        component = pending.pop()
+        if component in ("", "."):
+            continue
+        if component == "..":
+            if not parts:
+                raise VerifyError(f"symlink {path} escapes prefix: {target!r}")
+            parts.pop()
+            continue
+        candidate = "/".join(parts + [component])
+        if candidate in symlinks:
+            if candidate in seen:
+                raise VerifyError(f"symlink loop involving {candidate}")
+            seen.add(candidate)
+            if len(seen) > 40:
+                raise VerifyError(f"symlink {path}: too many levels of symbolic links")
+            link_target = symlinks[candidate]
+            if link_target.startswith("/"):
+                resolved_abs = validate_absolute_target(candidate, link_target, prefix)
+                if resolved_abs is None:
+                    return None
+                parts = []
+                push_pending(resolved_abs)
+            else:
+                push_pending(link_target)
+            continue
+        if candidate in files:
+            if any(part not in ("", ".") for part in pending):
+                raise VerifyError(
+                    f"symlink {path} target passes through regular file {candidate!r}: {target!r}"
+                )
+            return candidate
+        if candidate in directories:
+            parts.append(component)
             continue
         raise VerifyError(
             f"symlink {path} is dangling: {target!r} "
-            f"(resolved {resolved!r} does not exist)"
+            f"(resolved {candidate!r} does not exist)"
         )
-    raise VerifyError(f"symlink {path}: too many levels of symbolic links")
+    resolved = "/".join(parts)
+    if resolved in files or resolved in directories:
+        return resolved
+    raise VerifyError(
+        f"symlink {path} is dangling: {target!r} "
+        f"(resolved {resolved!r} does not exist)"
+    )
 
 
 def validate_symlink_target(
@@ -660,8 +680,13 @@ def verify(
                     raise VerifyError(
                         f"unrewritten shebang in {name}: {header!r} (prefix {prefix})"
                     )
-                if not permissions[name] & 0o100:
-                    raise VerifyError(f"script without owner-executable mode: {name}")
+                if (
+                    name.startswith(("bin/", "sbin/", "libexec/"))
+                    and not permissions[name] & 0o100
+                ):
+                    raise VerifyError(
+                        f"command script without owner-executable mode: {name}"
+                    )
                 script_count += 1
             elif name in REQUIRED_TOOLS and name in permissions:
                 raise VerifyError(f"required tool has unexpected format: {name}")

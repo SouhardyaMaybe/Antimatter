@@ -49,6 +49,12 @@ DEFAULT_APT_KEYRING = Path(__file__).resolve().parent / "apt" / "antimatter-arch
 # depends on it) but never ship any Termux key material.
 PRUNED_PAYLOAD_PACKAGES = {"termux-keyring"}
 PRUNED_PATH_PREFIXES = ("share/termux-keyring/", "share/pacman/keyrings/")
+# termux-auth's installed header retains upstream fallback defaults pointing
+# at the Termux app data directory even though compiled binaries receive our
+# prefix via CPPFLAGS. It is compile-time only, so omit it from the archive.
+PRUNED_PACKAGE_FILES = {
+    "termux-auth": {"include/termux-auth.h"},
+}
 CONTROL_METADATA_NAMES = {
     "preinst",
     "postinst",
@@ -288,68 +294,105 @@ def resolve_symlink_target(
     prefix: str,
 ) -> tuple[str | None, list[str]]:
     """Resolve a symlink within the archive. Returns (final path or None for /system, chain)."""
-    current = path
-    current_target = target
     chain: list[str] = []
-    # Only relative symlinks are required to resolve to an existing payload
-    # entry (the verifier enforces non-dangling relative symlinks). Absolute
-    # symlinks under the app prefix or /system are permitted even when their
-    # optional target (e.g. termux-services wrappers) is not installed.
-    check_existence = not target.startswith("/")
-    for _ in range(40):
-        if LEGACY_MARKER_TEXT in current:
-            raise AssembleError(f"symlink path contains legacy marker: {current}")
-        chain.append(current)
-        if current_target.startswith("/"):
-            if current_target.startswith("/system/"):
-                return None, chain
-            if not current_target.startswith(prefix + "/"):
-                raise AssembleError(
-                    f"symlink {path} points outside allowed absolute paths: {current_target!r}"
-                )
-            normalized_abs = posixpath.normpath(current_target)
-            if not normalized_abs.startswith(prefix + "/"):
-                raise AssembleError(
-                    f"symlink {path} absolute target escapes prefix: {current_target!r}"
-                )
-            resolved = normalized_abs[len(prefix) + 1 :]
-            if resolved in ("", "..") or resolved.startswith("../"):
-                raise AssembleError(
-                    f"symlink {path} absolute target escapes prefix: {current_target!r}"
-                )
-            if not check_existence:
-                return resolved, chain
-            if resolved in files or resolved in directories:
-                return resolved, chain
-            if resolved in symlinks:
-                # An absolute symlink target that itself points elsewhere still
-                # satisfies the relative-link existence check.
-                return resolved, chain
-            raise AssembleError(
-                f"symlink {path} is dangling: {target!r} "
-                f"(resolved {resolved!r} does not exist)"
-            )
-        resolved = posixpath.normpath(
-            posixpath.join(posixpath.dirname(current), current_target)
-        ).lstrip("/")
-        if resolved in ("", "..") or resolved.startswith("../"):
-            raise AssembleError(f"symlink {path} escapes prefix: {current_target!r}")
-        if resolved in files or resolved in directories:
-            return resolved, chain
-        if resolved in symlinks:
-            current = resolved
-            current_target = symlinks[resolved].target
-            if not check_existence:
-                # Do not require relative chains to end at an existing file
-                # when reached from an absolute link.
-                return None, chain
-            continue
-        if not check_existence:
+    if LEGACY_MARKER_TEXT in path:
+        raise AssembleError(f"symlink path contains legacy marker: {path}")
+    # Absolute symlinks under the app prefix or /system are permitted even
+    # when their optional target (e.g. termux-services wrappers) is not
+    # installed, so only their syntax is validated.
+    if target.startswith("/"):
+        if target.startswith("/system/"):
             return None, chain
+        if not target.startswith(prefix + "/"):
+            raise AssembleError(
+                f"symlink {path} points outside allowed absolute paths: {target!r}"
+            )
+        normalized_abs = posixpath.normpath(target)
+        if not normalized_abs.startswith(prefix + "/"):
+            raise AssembleError(
+                f"symlink {path} absolute target escapes prefix: {target!r}"
+            )
+        resolved = normalized_abs[len(prefix) + 1 :]
+        if resolved in ("", "..") or resolved.startswith("../"):
+            raise AssembleError(
+                f"symlink {path} absolute target escapes prefix: {target!r}"
+            )
+        return resolved, chain
+
+    # Relative symlinks must resolve to an existing payload entry. Walk path
+    # components one at a time so intermediate symlinked directories (for
+    # example lib/icu/current -> 79.1) are followed like the kernel would.
+    parts = [part for part in posixpath.dirname(path).split("/") if part]
+    pending = list(reversed(target.split("/")))
+    seen_links: set[str] = set()
+
+    def push_pending(target_text: str) -> None:
+        pending.extend(reversed(target_text.split("/")))
+
+    while pending:
+        component = pending.pop()
+        if component in ("", "."):
+            continue
+        if component == "..":
+            if not parts:
+                raise AssembleError(f"symlink {path} escapes prefix: {target!r}")
+            parts.pop()
+            continue
+        candidate = "/".join(parts + [component])
+        if LEGACY_MARKER_TEXT in candidate:
+            raise AssembleError(f"symlink path contains legacy marker: {candidate}")
+        if candidate in symlinks:
+            if candidate in seen_links or len(seen_links) >= 40:
+                raise AssembleError(
+                    f"symlink {path} resolution loop involving {candidate}"
+                )
+            seen_links.add(candidate)
+            chain.append(candidate)
+            link_target = symlinks[candidate].target
+            if link_target.startswith("/"):
+                if link_target.startswith("/system/"):
+                    return None, chain
+                if not link_target.startswith(prefix + "/"):
+                    raise AssembleError(
+                        f"symlink {path} points outside allowed absolute paths: {link_target!r}"
+                    )
+                normalized_abs = posixpath.normpath(link_target)
+                if not normalized_abs.startswith(prefix + "/"):
+                    raise AssembleError(
+                        f"symlink {path} absolute target escapes prefix: {link_target!r}"
+                    )
+                resolved_abs = normalized_abs[len(prefix) + 1 :]
+                if (
+                    resolved_abs in ("", "..")
+                    or resolved_abs.startswith("../")
+                    or LEGACY_MARKER_TEXT in resolved_abs
+                ):
+                    raise AssembleError(
+                        f"symlink {path} absolute target escapes prefix: {link_target!r}"
+                    )
+                parts = []
+                push_pending(resolved_abs)
+            else:
+                push_pending(link_target)
+            continue
+        if candidate in files:
+            if any(part not in ("", ".") for part in pending):
+                raise AssembleError(
+                    f"symlink {path} target passes through file {candidate!r}: {target!r}"
+                )
+            return candidate, chain
+        if candidate in directories:
+            parts.append(component)
+            continue
         raise AssembleError(
-            f"symlink {path} is dangling: {target!r} (resolved {resolved!r} does not exist)"
+            f"symlink {path} is dangling: {target!r} (resolved {candidate!r} does not exist)"
         )
-    raise AssembleError(f"symlink {path} resolution loop involving {chain[-1] if chain else path}")
+    resolved = "/".join(parts)
+    if resolved in files or resolved in directories:
+        return resolved, chain
+    raise AssembleError(
+        f"symlink {path} is dangling: {target!r} (resolved {resolved!r} does not exist)"
+    )
 
 
 def check_no_legacy_marker(
@@ -456,6 +499,7 @@ def assemble(
     pkg_dirs: dict[str, set[str]] = {pkg: set() for pkg in selected}
     per_package_counts: dict[str, tuple[int, int]] = {}
     pruned_entries: list[str] = []
+    pruned_files: list[str] = []
 
     for package in sorted(selected):
         info, deb_path, data_tar = selected[package]
@@ -490,6 +534,13 @@ def assemble(
                     )
                 if prune_payload:
                     pruned_entries.append(f"{package}:{rel}")
+                    continue
+                if rel in PRUNED_PACKAGE_FILES.get(package, set()):
+                    print(
+                        f"WARNING: pruning legacy-default header ({package}): {rel}",
+                        file=sys.stderr,
+                    )
+                    pruned_files.append(f"{package}:{rel}")
                     continue
                 if rel.startswith(PRUNED_PATH_PREFIXES):
                     raise AssembleError(
@@ -577,6 +628,40 @@ def assemble(
         package="antimatter-archive-keyring",
     )
     add_with_parents(directories, APT_KEYRING_REL)
+
+    # Upstream tcl ships a few man-page symlinks pointing at Thread.3.gz even
+    # though the real page is Tcl_Thread.3.gz. Drop non-resolving man-page
+    # symlinks (documentation only) so every relative symlink in the archive
+    # resolves; unexpected dangling runtime symlinks still fail the check.
+    prune_dirs = set(directories)
+    for pkg in selected:
+        prune_dirs.update(pkg_dirs[pkg])
+    for rel_dir in REQUIRED_DIRECTORIES:
+        prune_dirs.add(rel_dir)
+    for rel_dir in list(prune_dirs):
+        add_with_parents(prune_dirs, rel_dir)
+    pruned_manpage_symlinks: list[str] = []
+    changed = True
+    while changed:
+        changed = False
+        for path in sorted(symlinks):
+            entry = symlinks[path]
+            if entry.target.startswith("/") or not path.startswith("share/man/"):
+                continue
+            try:
+                resolve_symlink_target(
+                    path, entry.target, files, symlinks, prune_dirs, prefix
+                )
+            except AssembleError as exc:
+                print(
+                    f"WARNING: pruning dangling manpage symlink ({entry.package}): "
+                    f"{path} -> {entry.target!r}: {exc}",
+                    file=sys.stderr,
+                )
+                del symlinks[path]
+                pkg_symlinks[entry.package].discard(path)
+                pruned_manpage_symlinks.append(path)
+                changed = True
 
     # Build dpkg status and info metadata for all selected packages.
     status_stanzas: list[str] = []
@@ -755,6 +840,8 @@ def assemble(
         "directories": len(directories),
         "dpkg_status_packages": len(selected),
         "pruned_termux_keyring_entries": len(pruned_entries),
+        "pruned_legacy_default_headers": len(pruned_files),
+        "pruned_dangling_manpage_symlinks": len(pruned_manpage_symlinks),
         "packages": {
             pkg: {
                 "version": selected[pkg][0].version,
