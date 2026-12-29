@@ -37,6 +37,10 @@ class TerminalInputView @JvmOverloads constructor(
     private var onModifiersConsumed: (Boolean, Boolean) -> Unit = { _, _ -> }
     private val composition = StringBuilder()
     private val stableInputConnection = TerminalInputConnection()
+    private var autoFocus = false
+    private var pendingFocusRequest = false
+    private var focusRetryCount = 0
+    private val focusRetryRunnable = Runnable { attemptFocus() }
 
     /** Number of times the framework requested a connection; the same instance is always returned. */
     var inputConnectionRequestCount: Int = 0
@@ -48,19 +52,89 @@ class TerminalInputView @JvmOverloads constructor(
         setBackgroundColor(Color.TRANSPARENT)
     }
 
-    /** Updates callbacks and sticky modifier state without touching editor/focus state. */
+    /**
+     * Updates callbacks and sticky modifier state without touching editor state.
+     *
+     * When [autoFocus] becomes true (active session, no drawer/dialog), the view requests
+     * focus once it is attached and laid out, then never steals focus again until [autoFocus]
+     * transitions false -> true. This is driven by AndroidView's factory/update lifecycle
+     * rather than a composition effect so focus cannot be requested before layout or lost
+     * to first-layout timing.
+     */
     fun configure(
         ctrlPending: Boolean,
         altPending: Boolean,
         applicationCursor: Boolean,
         onWrite: (String) -> Unit,
         onModifiersConsumed: (Boolean, Boolean) -> Unit,
+        autoFocus: Boolean = false,
     ) {
         this.ctrlPending = ctrlPending
         this.altPending = altPending
         this.applicationCursor = applicationCursor
         this.onWrite = onWrite
         this.onModifiersConsumed = onModifiersConsumed
+        updateAutoFocus(autoFocus)
+    }
+
+    private fun updateAutoFocus(enabled: Boolean) {
+        if (autoFocus == enabled) return
+        autoFocus = enabled
+        if (enabled) {
+            pendingFocusRequest = true
+            focusRetryCount = 0
+            attemptFocus()
+        } else {
+            pendingFocusRequest = false
+            focusRetryCount = 0
+            removeCallbacks(focusRetryRunnable)
+        }
+    }
+
+    private fun attemptFocus() {
+        if (!autoFocus || !pendingFocusRequest) return
+        if (hasFocus()) {
+            pendingFocusRequest = false
+            focusRetryCount = 0
+            removeCallbacks(focusRetryRunnable)
+            return
+        }
+        if (isAttachedToWindow && width > 0 && height > 0 && requestFocus()) {
+            pendingFocusRequest = false
+            focusRetryCount = 0
+            removeCallbacks(focusRetryRunnable)
+            return
+        }
+        scheduleFocusRetry()
+    }
+
+    private fun scheduleFocusRetry() {
+        if (!pendingFocusRequest || !isAttachedToWindow || focusRetryCount >= MAX_FOCUS_RETRIES) {
+            return
+        }
+        focusRetryCount += 1
+        removeCallbacks(focusRetryRunnable)
+        postDelayed(focusRetryRunnable, FOCUS_RETRY_DELAY_MS)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (autoFocus && pendingFocusRequest) {
+            focusRetryCount = 0
+            attemptFocus()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(focusRetryRunnable)
+        super.onDetachedFromWindow()
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        super.onLayout(changed, left, top, right, bottom)
+        if (autoFocus && pendingFocusRequest) {
+            attemptFocus()
+        }
     }
 
     /** Explicitly focuses the view and shows the IME when the user asks for it. */
@@ -437,5 +511,10 @@ class TerminalInputView @JvmOverloads constructor(
             this@TerminalInputView.finishComposition()
             super.closeConnection()
         }
+    }
+
+    private companion object {
+        const val MAX_FOCUS_RETRIES = 12
+        const val FOCUS_RETRY_DELAY_MS = 16L
     }
 }

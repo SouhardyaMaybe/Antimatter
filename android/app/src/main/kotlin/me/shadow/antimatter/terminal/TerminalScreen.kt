@@ -296,19 +296,6 @@ fun TerminalScreen(
         }
     }
 
-    // Keep the terminal input view (not Compose controls) as the focused
-    // Android view while a session is active so hardware keys, including Tab,
-    // are delivered to the shell and cannot drive Compose focus traversal.
-    LaunchedEffect(sessionId, renameTarget, sessionsOpen) {
-        if (sessionId == null || renameTarget != null || sessionsOpen) {
-            return@LaunchedEffect
-        }
-        val inputView = inputViewRef[0] ?: return@LaunchedEffect
-        if (!inputView.hasFocus() && !inputView.requestFocus()) {
-            inputView.post { inputView.requestFocus() }
-        }
-    }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -481,6 +468,9 @@ fun TerminalScreen(
                                     if (consumedCtrl) ctrlPending = false
                                     if (consumedAlt) altPending = false
                                 },
+                                autoFocus = sessionId != null &&
+                                    renameTarget == null &&
+                                    !sessionsOpen,
                             )
                         }
                     },
@@ -494,6 +484,9 @@ fun TerminalScreen(
                                 if (consumedCtrl) ctrlPending = false
                                 if (consumedAlt) altPending = false
                             },
+                            autoFocus = sessionId != null &&
+                                renameTarget == null &&
+                                !sessionsOpen,
                         )
                     },
                     modifier = Modifier

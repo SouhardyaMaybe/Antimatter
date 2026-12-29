@@ -123,12 +123,49 @@ class TerminalTabTest {
 
     private fun waitForFocusedInputView(): TerminalInputView {
         val decorView = composeRule.activity.window.decorView
-        composeRule.waitUntil(timeoutMillis = 5_000L) {
-            var focused = false
-            instrumentation.runOnMainSync {
-                focused = findInputView(decorView)?.hasFocus() == true
+        try {
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                var focused = false
+                instrumentation.runOnMainSync {
+                    focused = findInputView(decorView)?.hasFocus() == true
+                }
+                focused
             }
-            focused
+        } catch (error: Throwable) {
+            val details = onMain {
+                val views = findInputViews(decorView)
+                val input = views.firstOrNull()
+                buildString {
+                    append("TerminalInputView did not gain focus; matches=")
+                    append(views.size)
+                    if (input != null) {
+                        append(", attached=")
+                        append(input.isAttachedToWindow)
+                        append(", focus=")
+                        append(input.hasFocus())
+                        append(", focusable=")
+                        append(input.isFocusable)
+                        append(", focusableInTouchMode=")
+                        append(input.isFocusableInTouchMode)
+                        append(", visibility=")
+                        append(input.visibility)
+                        append(", laidOut=")
+                        append(input.isLaidOut)
+                        append(", size=")
+                        append(input.width)
+                        append('x')
+                        append(input.height)
+                        append(", parentExamined=")
+                        append(input.parent != null)
+                    }
+                    val rootFocus = decorView.findFocus()
+                    append(", decorFocus=")
+                    append(rootFocus?.javaClass?.simpleName)
+                    append(", decorHasFocus=")
+                    append(decorView.hasFocus())
+                }
+            }
+            throw AssertionError(details).also { it.initCause(error) }
         }
         var found: TerminalInputView? = null
         instrumentation.runOnMainSync {
@@ -137,14 +174,17 @@ class TerminalTabTest {
         return found ?: error("TerminalInputView was not found")
     }
 
-    private fun findInputView(view: View): TerminalInputView? {
-        if (view is TerminalInputView) return view
+    private fun findInputView(view: View): TerminalInputView? =
+        findInputViews(view).firstOrNull()
+
+    private fun findInputViews(view: View, result: MutableList<TerminalInputView> = mutableListOf()): List<TerminalInputView> {
+        if (view is TerminalInputView) result.add(view)
         if (view is ViewGroup) {
             for (index in 0 until view.childCount) {
-                findInputView(view.getChildAt(index))?.let { return it }
+                findInputViews(view.getChildAt(index), result)
             }
         }
-        return null
+        return result
     }
 
     private fun <T> onMain(block: () -> T): T {
