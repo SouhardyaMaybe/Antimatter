@@ -71,13 +71,77 @@ class TerminalInputViewTest {
 
         assertEquals(InputType.TYPE_CLASS_TEXT, info.inputType and InputType.TYPE_MASK_CLASS)
         assertEquals(
-            InputType.TYPE_TEXT_VARIATION_NORMAL,
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD,
             info.inputType and InputType.TYPE_MASK_VARIATION,
         )
         assertTrue(info.inputType and InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS != 0)
-        assertTrue(info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0)
-        assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_FULLSCREEN != 0)
-        assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0)
+        assertEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE)
+        assertEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_AUTO_CORRECT)
+        assertEquals(0, info.inputType and InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE)
+        assertEquals(EditorInfo.IME_FLAG_NO_FULLSCREEN, info.imeOptions)
+        assertEquals(0, info.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION)
+    }
+
+    @Test
+    fun tabPreImeSendsExactlyOneRawTabByteAndConsumesKeyUp() {
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)
+        val up = KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_TAB)
+        var downHandled = false
+        var upHandled = false
+        instrumentation.runOnMainSync {
+            downHandled = view.onKeyPreIme(KeyEvent.KEYCODE_TAB, down)
+            upHandled = view.onKeyPreIme(KeyEvent.KEYCODE_TAB, up)
+        }
+
+        assertTrue(downHandled)
+        assertTrue(upHandled)
+        assertEquals(listOf("\t"), writes)
+        assertEquals(0x09, writes.single().toByteArray().single().toInt())
+    }
+
+    @Test
+    fun tabPreImeFlushesCompositionAndRespectsStickyModifiers() {
+        val connection = requestConnection()
+        val down = KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_TAB)
+        writes.clear()
+        assertTrue(connection.setComposingText("ls", 1))
+        instrumentation.runOnMainSync {
+            assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_TAB, down))
+        }
+        assertEquals(listOf("ls", "\t"), writes)
+
+        writes.clear()
+        configure(ctrlPending = true)
+        instrumentation.runOnMainSync {
+            assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_TAB, down))
+        }
+        assertEquals(listOf("\t"), writes)
+        assertEquals(1, ctrlConsumedEvents)
+        assertEquals(0, altConsumedEvents)
+
+        writes.clear()
+        configure(altPending = true)
+        instrumentation.runOnMainSync {
+            assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_TAB, down))
+        }
+        assertEquals(listOf("\u001b\t"), writes)
+        assertEquals(1, ctrlConsumedEvents)
+        assertEquals(1, altConsumedEvents)
+
+        writes.clear()
+        configure()
+        val hardwareAltTab = KeyEvent(
+            0L,
+            0L,
+            KeyEvent.ACTION_DOWN,
+            KeyEvent.KEYCODE_TAB,
+            0,
+            KeyEvent.META_ALT_ON or KeyEvent.META_ALT_LEFT_ON,
+        )
+        instrumentation.runOnMainSync {
+            assertTrue(view.onKeyPreIme(KeyEvent.KEYCODE_TAB, hardwareAltTab))
+        }
+        assertEquals(listOf("\u001b\t"), writes)
     }
 
     @Test

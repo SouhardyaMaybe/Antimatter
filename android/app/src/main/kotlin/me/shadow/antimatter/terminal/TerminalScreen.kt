@@ -49,6 +49,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
@@ -185,10 +192,14 @@ fun TerminalScreen(
         }
     }
 
-    fun sendKeyRow(key: TerminalInput.Key) {
+    fun sendKeyRow(
+        key: TerminalInput.Key,
+        ctrlHeld: Boolean = false,
+        altHeld: Boolean = false,
+    ) {
         if (sessionId == null) return
-        val ctrl = ctrlPending
-        val alt = altPending
+        val ctrl = ctrlPending || ctrlHeld
+        val alt = altPending || altHeld
         val sequence = TerminalInput.keySequence(
             key = key,
             applicationCursor = snapshot?.applicationCursor == true,
@@ -285,11 +296,38 @@ fun TerminalScreen(
         }
     }
 
+    // Keep the terminal input view (not Compose controls) as the focused
+    // Android view while a session is active so hardware keys, including Tab,
+    // are delivered to the shell and cannot drive Compose focus traversal.
+    LaunchedEffect(sessionId, renameTarget, sessionsOpen) {
+        if (sessionId == null || renameTarget != null || sessionsOpen) {
+            return@LaunchedEffect
+        }
+        val inputView = inputViewRef[0] ?: return@LaunchedEffect
+        if (!inputView.hasFocus() && !inputView.requestFocus()) {
+            inputView.post { inputView.requestFocus() }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
             .testTag("terminal_screen")
+            .onPreviewKeyEvent { event ->
+                if (sessionId != null && event.key == Key.Tab) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        sendKeyRow(
+                            key = TerminalInput.Key.TAB,
+                            ctrlHeld = event.isCtrlPressed,
+                            altHeld = event.isAltPressed,
+                        )
+                    }
+                    true
+                } else {
+                    false
+                }
+            }
             .pointerInput(sessionsOpen) {
                 if (sessionsOpen) return@pointerInput
                 val edgeWidth = 48.dp.toPx()

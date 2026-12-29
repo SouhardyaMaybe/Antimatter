@@ -55,7 +55,11 @@ REQUIRED_FILES = (
     "bin/apt-get",
     "bin/dpkg",
     "bin/dpkg-deb",
+    "etc/profile",
+    "etc/bash.bashrc",
+    "etc/profile.d/bash_completion.sh",
     "etc/tls/cert.pem",
+    "share/bash-completion/bash_completion",
     "share/LICENSES/GPL-3.0.txt",
     APT_SOURCES_REL,
     APT_KEYRING_REL,
@@ -487,6 +491,41 @@ def verify(
         gpl_text = zf.read("share/LICENSES/GPL-3.0.txt")
         if b"GNU GENERAL PUBLIC LICENSE" not in gpl_text:
             raise VerifyError("share/LICENSES/GPL-3.0.txt is not the GPL text")
+
+        # Interactive bash must come up with completion enabled: etc/profile
+        # loads etc/profile.d/*.sh and etc/bash.bashrc, and both completion
+        # entry points source the prefix-rewritten bash_completion script.
+        profile_text = zf.read("etc/profile").decode("utf-8")
+        if f"{prefix}/etc/profile.d" not in profile_text:
+            raise VerifyError("etc/profile does not reference the prefix profile.d directory")
+        if not re.search(
+            r'(?:^|[;&|]|\s)(?:\.|source)\s+["\']?\$i["\']?(?:\s|;|$)',
+            profile_text,
+            re.M,
+        ):
+            raise VerifyError("etc/profile does not source etc/profile.d/*.sh")
+
+        def require_source(text: str, target: str, label: str) -> None:
+            pattern = re.compile(
+                r'(?m)^\s*(?:\.|source)\s+["\']?'
+                + re.escape(target)
+                + r'["\']?\s*(?:$|[;&|])'
+            )
+            if not pattern.search(text):
+                raise VerifyError(f"{label} does not source {target}")
+
+        bash_completion_target = f"{prefix}/share/bash-completion/bash_completion"
+        require_source(profile_text, f"{prefix}/etc/bash.bashrc", "etc/profile")
+        require_source(
+            zf.read("etc/profile.d/bash_completion.sh").decode("utf-8"),
+            bash_completion_target,
+            "etc/profile.d/bash_completion.sh",
+        )
+        require_source(
+            zf.read("etc/bash.bashrc").decode("utf-8"),
+            bash_completion_target,
+            "etc/bash.bashrc",
+        )
         for name in REQUIRED_ELF_TOOLS:
             if name not in permissions:
                 continue
@@ -581,6 +620,8 @@ def verify(
             )
         if "termux-tools" in status_packages:
             raise VerifyError("termux-tools must not be in dpkg status")
+        if "bash-completion" not in status_packages:
+            raise VerifyError("bash-completion is not installed in dpkg status")
         for package in sorted(expected_set):
             for suffix in ("list", "md5sums"):
                 info_path = f"var/lib/dpkg/info/{package}.{suffix}"
@@ -709,6 +750,7 @@ def verify(
         # 10. Cross-check core expected roots from the plan.
         required_roots = {
             "bash",
+            "bash-completion",
             "coreutils",
             "git",
             "ca-certificates",

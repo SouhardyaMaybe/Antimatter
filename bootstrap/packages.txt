@@ -1,9 +1,12 @@
 # Phase 2 bootstrap roots (one package or subpackage name per line).
 # Only these packages and their runtime/build dependencies are built into the
-# bootstrap archive. curl is a subpackage of libcurl; bash-completion,
-# gpgv, libxml2-utils, ncurses-ui-libs, openssh-sftp-server, xsltproc,
-# xz-utils and bzip2 are subpackages of included main packages.
+# bootstrap archive. curl is a subpackage of libcurl; gpgv, libxml2-utils,
+# ncurses-ui-libs, openssh-sftp-server, xsltproc, xz-utils and bzip2 are
+# subpackages of included main packages. bash-completion is an explicit root
+# (not just a build dependency of p11-kit) so interactive bash completion is
+# guaranteed to stay in the archive.
 bash
+bash-completion
 coreutils
 git
 ca-certificates

@@ -3,12 +3,14 @@
 This directory contains the sources and CI build scripts for the Phase 2
 bootstrap userland bundled with Antimatter and its signed APT repository:
 
-- Root packages: `bash`, `coreutils`, `git`, `curl`, `ca-certificates`,
-  `dash` (provides `/bin/sh`), `termux-licenses`, `nodejs-lts`, `python`,
-  `openssh`, `ripgrep`, `make`, `tar`, `unzip`, `grep`, `sed`, `gawk`,
-  `findutils`, `apt`, and `dpkg`, plus their runtime dependency closure:
-  **96 `.deb` packages** (88 main packages and 8 subpackages). `termux-tools`
-  is deliberately excluded.
+- Root packages: `bash`, `bash-completion`, `coreutils`, `git`, `curl`,
+  `ca-certificates`, `dash` (provides `/bin/sh`), `termux-licenses`,
+  `nodejs-lts`, `python`, `openssh`, `ripgrep`, `make`, `tar`, `unzip`,
+  `grep`, `sed`, `gawk`, `findutils`, `apt`, and `dpkg`, plus their runtime
+  dependency closure: **96 `.deb` packages** (88 main packages and 8
+  subpackages). `termux-tools` is deliberately excluded. `bash-completion` is
+  an explicit root (it also happens to be a build dependency of `p11-kit`) so
+  interactive completion cannot silently drop out of the closure.
 - Built from source with [termux-packages](https://github.com/termux/termux-packages)
   at the commit in `termux-packages.commit` for the app package
   `me.shadow.antimatter` and installed under
@@ -122,6 +124,15 @@ by `.github/workflows/bootstrap.yml` (manual dispatch or changes under
 `bootstrap/`). The CI jobs also package the downloaded assets into the app.
 
 ## Runtime environment
+
+The bundled `bash` reads its prefix-rewritten `etc/profile` as a login shell
+(`bash -l` in the terminal PTY). `etc/profile` sources `etc/profile.d/*.sh` and,
+for interactive non-POSIX Bash, `etc/bash.bashrc`; both
+`etc/profile.d/bash_completion.sh` and `etc/bash.bashrc` source
+`share/bash-completion/bash_completion`, with completion scripts under
+`share/bash-completion/` and `etc/bash_completion.d/` (including Git's
+completion). `bootstrap/verify_bootstrap.py` checks the package and those
+profile sourcing paths in the published archive.
 
 Antimatter starts userland processes (the installer smoke test, `CommandRunner`, and the PTY terminal launcher) with only these environment variables:
 

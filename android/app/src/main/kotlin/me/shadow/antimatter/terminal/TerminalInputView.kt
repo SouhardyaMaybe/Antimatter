@@ -20,9 +20,11 @@ import android.view.inputmethod.InputMethodManager
  * `onCreateInputConnection` call, so recomposition, snapshot polling, or
  * session updates never reset Gboard's editor state. Text is kept in a local
  * composing buffer and only written to the PTY when committed/finished, which
- * prevents duplicated or lost characters. The View never requests focus on
- * its own and does not use TextView's auto-show behavior; [showKeyboard] is
- * called only for an explicit terminal tap or the Keyboard button.
+ * prevents duplicated or lost characters. It does not use TextView's
+ * auto-show behavior; [showKeyboard] is called only for an explicit terminal
+ * tap or the Keyboard button. The terminal screen keeps this view focused
+ * while a session is active so hardware keys (including Tab) reach the shell
+ * instead of Compose focus traversal.
  */
 class TerminalInputView @JvmOverloads constructor(
     context: Context,
@@ -86,19 +88,41 @@ class TerminalInputView @JvmOverloads constructor(
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection {
         inputConnectionRequestCount += 1
-        // Normal text variation keeps non-English composition and gesture/swipe
-        // typing working; NO_SUGGESTIONS disables suggestions/autocorrect without
-        // switching to TYPE_NULL or VISIBLE_PASSWORD (which break composition).
+        // Gboard ignores NO_SUGGESTIONS on TYPE_TEXT_VARIATION_NORMAL and keeps
+        // its suggestion strip/autocorrect active. VISIBLE_PASSWORD is what
+        // Termux uses to suppress both (AOSP InputAttributes treats it as a
+        // password field: suggestions/autocorrect off), while keeping the text
+        // class so composition, swipe typing and InputConnection text calls keep
+        // working. Do not set MULTI_LINE (changes the IME enter key) and keep
+        // only NO_FULLSCREEN in imeOptions (no action flag).
         outAttrs.inputType = InputType.TYPE_CLASS_TEXT or
-            InputType.TYPE_TEXT_VARIATION_NORMAL or
-            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS or
-            InputType.TYPE_TEXT_FLAG_MULTI_LINE
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN or
-            EditorInfo.IME_FLAG_NO_ENTER_ACTION
+            InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD or
+            InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN
         outAttrs.initialSelStart = 0
         outAttrs.initialSelEnd = 0
         outAttrs.initialCapsMode = 0
         return stableInputConnection
+    }
+
+    /**
+     * Consume Tab before the IME stage and before early post-IME touch-mode
+     * handling or Compose focus traversal. The focused terminal view sends the
+     * raw 0x09 byte (or ESC+Tab with Alt) exactly once; key-up is swallowed too.
+     */
+    override fun onKeyPreIme(keyCode: Int, event: KeyEvent): Boolean {
+        if (keyCode == KeyEvent.KEYCODE_TAB) {
+            return when (event.action) {
+                KeyEvent.ACTION_DOWN -> {
+                    finishComposition()
+                    sendKey(TerminalInput.Key.TAB, event)
+                    true
+                }
+                KeyEvent.ACTION_UP -> true
+                else -> super.onKeyPreIme(keyCode, event)
+            }
+        }
+        return super.onKeyPreIme(keyCode, event)
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
