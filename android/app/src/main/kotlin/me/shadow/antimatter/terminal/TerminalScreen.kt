@@ -573,8 +573,8 @@ fun TerminalScreen(
                         val touchSlop = viewConfiguration.touchSlop
                         val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                         awaitEachGesture {
-                            currentCancelFling()
                             val down = awaitFirstDown(requireUnconsumed = false)
+                            currentCancelFling()
                             val tracker = VelocityTracker()
                             tracker.addPosition(down.uptimeMillis, down.position)
                             val pointerId = down.id
