@@ -8,6 +8,8 @@ import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotFocused
@@ -98,21 +100,31 @@ class TerminalTabTest {
     @Test
     fun composeFocusedControlTabDoesNotMoveFocusAndWritesOnce() {
         val inputView = waitForFocusedInputView()
-        onMain { inputView.clearFocus() }
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("TAB").requestFocus()
-        composeRule.waitForIdle()
-        composeRule.onNodeWithText("TAB").assertIsFocused()
-        assertTrue(onMain { !inputView.hasFocus() })
+        // Clickable Compose controls use Focusability.SystemDefined, which only
+        // accepts focus outside touch mode (e.g. hardware keyboard input).
+        instrumentation.setInTouchMode(false)
+        try {
+            onMain { inputView.clearFocus() }
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onNodeWithText("TAB").requestFocus()
+                composeRule.onNodeWithText("TAB").fetchSemanticsNode()
+                    .config.getOrNull(SemanticsProperties.Focused) == true
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("TAB").assertIsFocused()
+            assertTrue(onMain { !inputView.hasFocus() })
 
-        composeRule.onNodeWithText("TAB").performKeyInput {
-            pressKey(Key.Tab)
+            composeRule.onNodeWithText("TAB").performKeyInput {
+                pressKey(Key.Tab)
+            }
+            composeRule.waitForIdle()
+
+            assertWritesSingleTab()
+            composeRule.onNodeWithText("TAB").assertIsFocused()
+            assertTrue(onMain { !inputView.hasFocus() })
+        } finally {
+            instrumentation.setInTouchMode(true)
         }
-        composeRule.waitForIdle()
-
-        assertWritesSingleTab()
-        composeRule.onNodeWithText("TAB").assertIsFocused()
-        assertTrue(onMain { !inputView.hasFocus() })
     }
 
     private fun assertWritesSingleTab() {
