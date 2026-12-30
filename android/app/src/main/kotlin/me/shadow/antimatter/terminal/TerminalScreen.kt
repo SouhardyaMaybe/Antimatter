@@ -1,5 +1,7 @@
 package me.shadow.antimatter.terminal
 
+import android.content.Context
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -7,7 +9,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,7 +25,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.contextmenu.builder.item
+import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -44,10 +48,13 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -57,6 +64,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -74,12 +82,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import me.shadow.antimatter.uniffi.TerminalRun
 import me.shadow.antimatter.uniffi.TerminalSnapshot
 import kotlin.math.abs
+import kotlin.math.sign
 import kotlin.math.sqrt
 
 private const val ATTR_BOLD = 1
@@ -94,6 +104,9 @@ private const val MAX_FONT_SIZE_SP = 28f
 private const val CHAR_WIDTH_RATIO = 0.6f
 private const val LINE_HEIGHT_RATIO = 1.35f
 private const val POLL_INTERVAL_MS = 80L
+private const val FAST_SCROLL_POLL_INTERVAL_MS = 16L
+
+private object ShareSelectionMenuKey
 
 private val TerminalBackground = Color.Black
 private val TerminalDefaultForeground = Color(0xFFE0E0E0)
@@ -135,6 +148,8 @@ private val RowTwoKeys = listOf(
 fun TerminalScreen(
     onExit: () -> Unit,
     modifier: Modifier = Modifier,
+    urlOpener: ((Context, String) -> Boolean)? = null,
+    textSharer: ((Context, String) -> Boolean)? = null,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -156,9 +171,16 @@ fun TerminalScreen(
     var creatingSession by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<TerminalTab?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var pendingUrl by remember { mutableStateOf<String?>(null) }
+    val selectionState = rememberSelectionState()
+    val scrollOverrideState = remember(sessionId) { mutableStateOf<Int?>(null) }
+    val flingJobRef = remember { arrayOfNulls<Job>(1) }
+    val scrollRequestCount = remember { intArrayOf(0) }
+    val lastScrollRequestAt = remember { longArrayOf(0L) }
 
     val charWidthPx = with(density) { fontSizeSp.sp.toPx() } * CHAR_WIDTH_RATIO
     val lineHeightPx = with(density) { (fontSizeSp * LINE_HEIGHT_RATIO).sp.toPx() }
+    val effectiveScrollOffset = scrollOverrideState.value ?: snapshot?.scrollbackOffset ?: 0
     val desiredCols = if (viewportSize.width > 0 && charWidthPx > 0f) {
         (viewportSize.width / charWidthPx).toInt().coerceIn(20, 300)
     } else {
@@ -177,11 +199,60 @@ fun TerminalScreen(
         color = TerminalDefaultForeground,
     )
 
+    fun cancelFling() {
+        flingJobRef[0]?.cancel()
+        flingJobRef[0] = null
+    }
+
+    fun requestScroll(id: Long, target: Int) {
+        val max = (snapshot?.scrollbackLen ?: 0).coerceAtLeast(0)
+        val clamped = target.coerceIn(0, max)
+        scrollRequestCount[0] += 1
+        lastScrollRequestAt[0] = System.nanoTime()
+        scrollOverrideState.value = clamped
+        TerminalRepository.scroll(id, clamped)
+    }
+
+    fun startFling(
+        id: Long,
+        startOffset: Int,
+        velocityPxPerSecond: Float,
+        lineHeight: Float,
+    ) {
+        cancelFling()
+        var velocity = TerminalScroll.flingVelocityLines(velocityPxPerSecond, lineHeight)
+        if (abs(velocity) < TerminalScroll.MIN_FLING_VELOCITY_LINES_PER_SECOND) return
+        val job = scope.launch {
+            var offsetLines = startOffset.toFloat()
+            var lastReported = startOffset
+            var lastFrameNanos = withFrameNanos { it }
+            while (abs(velocity) >= TerminalScroll.MIN_FLING_VELOCITY_LINES_PER_SECOND) {
+                val frameNanos = withFrameNanos { it }
+                val dt = ((frameNanos - lastFrameNanos) / 1_000_000_000f)
+                    .coerceAtLeast(0f)
+                lastFrameNanos = frameNanos
+                val max = (snapshot?.scrollbackLen ?: 0).coerceAtLeast(0)
+                val frame = TerminalScroll.nextFlingFrame(offsetLines, velocity, dt, max)
+                offsetLines = frame.offsetLines
+                velocity = frame.velocityLinesPerSecond
+                val target = TerminalScroll.offsetForFlingFrame(frame, max)
+                if (target != lastReported) {
+                    lastReported = target
+                    requestScroll(id, target)
+                }
+                if (frame.finished) break
+            }
+        }
+        flingJobRef[0] = job
+    }
+
     fun writeToActive(data: String) {
         val id = sessionId ?: return
         if (data.isEmpty()) return
-        if ((snapshot?.scrollbackOffset ?: 0) != 0) {
-            TerminalRepository.scroll(id, 0)
+        cancelFling()
+        val currentOffset = scrollOverrideState.value ?: snapshot?.scrollbackOffset ?: 0
+        if (currentOffset != 0) {
+            requestScroll(id, 0)
         }
         TerminalRepository.write(id, data)
     }
@@ -189,6 +260,41 @@ fun TerminalScreen(
     fun showKeyboard() {
         if (sessionId != null) {
             inputViewRef[0]?.showKeyboard()
+        }
+    }
+
+    val currentLineHeightPx by rememberUpdatedState(lineHeightPx)
+    val currentScrollOffset by rememberUpdatedState<() -> Int> {
+        scrollOverrideState.value ?: snapshot?.scrollbackOffset ?: 0
+    }
+    val currentScrollbackLen by rememberUpdatedState<() -> Int> {
+        (snapshot?.scrollbackLen ?: 0).coerceAtLeast(0)
+    }
+    val currentRequestScroll by rememberUpdatedState<(Long, Int) -> Unit> { id, target ->
+        requestScroll(id, target)
+    }
+    val currentStartFling by rememberUpdatedState<(Long, Int, Float, Float) -> Unit> {
+        id, offset, velocityPxPerSecond, lineHeight ->
+        startFling(id, offset, velocityPxPerSecond, lineHeight)
+    }
+    val currentCancelFling by rememberUpdatedState<() -> Unit> { cancelFling() }
+    val handleTerminalTap by rememberUpdatedState<(Offset) -> Unit> { position ->
+        val current = snapshot
+        val link = if (current != null) {
+            TerminalViewActions.linkAt(
+                snapshot = current,
+                x = position.x,
+                y = position.y,
+                charWidthPx = charWidthPx,
+                lineHeightPx = lineHeightPx,
+            )
+        } else {
+            null
+        }
+        if (link != null) {
+            pendingUrl = link.url
+        } else {
+            showKeyboard()
         }
     }
 
@@ -255,6 +361,10 @@ fun TerminalScreen(
     LaunchedEffect(sessionId) {
         ctrlPending = false
         altPending = false
+        pendingUrl = null
+        cancelFling()
+        scrollOverrideState.value = null
+        selectionState.clear()
         if (sessionId == null) {
             snapshot = null
             inputViewRef[0]?.hideKeyboard()
@@ -276,15 +386,26 @@ fun TerminalScreen(
                         status.scrollbackOffset != lastScrollbackOffset
                     )
             ) {
+                val requestCountBeforeFetch = scrollRequestCount[0]
                 val next = withContext(Dispatchers.IO) { TerminalRepository.snapshot(sessionId) }
                 if (next != null) {
                     snapshot = next
                     lastRevision = next.revision
                     lastScrollbackLen = next.scrollbackLen
                     lastScrollbackOffset = next.scrollbackOffset
+                    if (scrollOverrideState.value != null &&
+                        scrollRequestCount[0] == requestCountBeforeFetch
+                    ) {
+                        // No newer scroll request arrived while fetching, so the backend's
+                        // reported offset is authoritative (matches or was clamped).
+                        scrollOverrideState.value = null
+                    }
                 }
             }
-            delay(POLL_INTERVAL_MS)
+            val fastPoll = scrollOverrideState.value != null ||
+                flingJobRef[0]?.isActive == true ||
+                (System.nanoTime() - lastScrollRequestAt[0]) < 250_000_000L
+            delay(if (fastPoll) FAST_SCROLL_POLL_INTERVAL_MS else POLL_INTERVAL_MS)
         }
     }
 
@@ -412,6 +533,7 @@ fun TerminalScreen(
                     .weight(1f)
                     .background(TerminalBackground)
                     .clipToBounds()
+                    .testTag("terminal_viewport")
                     .onSizeChanged { viewportSize = it }
                     .pointerInput(Unit) {
                         awaitEachGesture {
@@ -447,10 +569,85 @@ fun TerminalScreen(
                         }
                     }
                     .pointerInput(sessionId) {
+                        val activeSessionId = sessionId ?: return@pointerInput
+                        val touchSlop = viewConfiguration.touchSlop
+                        val longPressTimeout = viewConfiguration.longPressTimeoutMillis
                         awaitEachGesture {
-                            awaitFirstDown(requireUnconsumed = false)
-                            if (waitForUpOrCancellation() != null) {
-                                showKeyboard()
+                            currentCancelFling()
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val tracker = VelocityTracker()
+                            tracker.addPosition(down.uptimeMillis, down.position)
+                            val pointerId = down.id
+                            var dragging = false
+                            var startOffset = 0
+                            var lastReportedOffset = 0
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                                if (event.changes.count { it.pressed } > 1) break
+                                if (change.isConsumed) break
+                                tracker.addPosition(change.uptimeMillis, change.position)
+                                if (!change.pressed) {
+                                    if (dragging) {
+                                        val velocityY = tracker.calculateVelocity().y
+                                        currentStartFling(
+                                            activeSessionId,
+                                            lastReportedOffset,
+                                            velocityY,
+                                            currentLineHeightPx,
+                                        )
+                                    } else if (
+                                        change.uptimeMillis - down.uptimeMillis < longPressTimeout
+                                    ) {
+                                        handleTerminalTap(change.position)
+                                    }
+                                    break
+                                }
+                                if (!dragging) {
+                                    if (
+                                        change.uptimeMillis - down.uptimeMillis >= longPressTimeout
+                                    ) {
+                                        break
+                                    }
+                                    val dx = change.position.x - down.position.x
+                                    val dy = change.position.y - down.position.y
+                                    if (abs(dy) > touchSlop && abs(dy) > abs(dx)) {
+                                        dragging = true
+                                        currentCancelFling()
+                                        startOffset = currentScrollOffset()
+                                        lastReportedOffset = startOffset
+                                        val adjustedDy = dy - sign(dy) * touchSlop
+                                        val target = TerminalScroll.dragOffset(
+                                            startOffset = startOffset,
+                                            dragPixels = adjustedDy,
+                                            lineHeightPx = currentLineHeightPx,
+                                            scrollbackLen = currentScrollbackLen(),
+                                        )
+                                        if (target != lastReportedOffset) {
+                                            lastReportedOffset = target
+                                            currentRequestScroll(activeSessionId, target)
+                                        }
+                                        change.consume()
+                                    } else if (abs(dx) > touchSlop && abs(dx) >= abs(dy)) {
+                                        break
+                                    }
+                                } else {
+                                    val rawDy = change.position.y - down.position.y
+                                    if (abs(rawDy) > touchSlop) {
+                                        val adjustedDy = rawDy - sign(rawDy) * touchSlop
+                                        val target = TerminalScroll.dragOffset(
+                                            startOffset = startOffset,
+                                            dragPixels = adjustedDy,
+                                            lineHeightPx = currentLineHeightPx,
+                                            scrollbackLen = currentScrollbackLen(),
+                                        )
+                                        if (target != lastReportedOffset) {
+                                            lastReportedOffset = target
+                                            currentRequestScroll(activeSessionId, target)
+                                        }
+                                    }
+                                    change.consume()
+                                }
                             }
                         }
                     },
@@ -525,7 +722,37 @@ fun TerminalScreen(
                 } else {
                     val currentSnapshot = snapshot
                     if (currentSnapshot != null) {
-                        SelectionContainer {
+                        SelectionContainer(
+                            state = selectionState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .appendTextContextMenuComponents {
+                                    val selected = selectionState.selectedTexts
+                                    if (selected.isNotEmpty()) {
+                                        item(
+                                            key = ShareSelectionMenuKey,
+                                            label = "Share",
+                                        ) {
+                                            val sharer =
+                                                textSharer ?: TerminalViewActions::shareTextExternally
+                                            val shared = TerminalViewActions.shareSelectedText(
+                                                context = context,
+                                                selected = selected,
+                                                sharer = sharer,
+                                            )
+                                            if (!shared) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "No app can share text",
+                                                    Toast.LENGTH_SHORT,
+                                                ).show()
+                                            }
+                                            close()
+                                            selectionState.clear()
+                                        }
+                                    }
+                                },
+                        ) {
                             Column(modifier = Modifier.fillMaxSize()) {
                                 currentSnapshot.rows.forEach { row ->
                                     TerminalRowContent(row.runs, terminalTextStyle)
@@ -547,9 +774,9 @@ fun TerminalScreen(
                         .background(Color.Black)
                         .padding(horizontal = 8.dp, vertical = 2.dp),
                 )
-            } else if ((snapshot?.scrollbackOffset ?: 0) > 0) {
+            } else if (effectiveScrollOffset > 0) {
                 Text(
-                    text = "Scrollback -${snapshot?.scrollbackOffset} (${snapshot?.scrollbackLen} lines)",
+                    text = "Scrollback -$effectiveScrollOffset (${snapshot?.scrollbackLen} lines)",
                     color = Color(0xFFA0A0A0),
                     fontSize = 11.sp,
                     modifier = Modifier
@@ -709,6 +936,55 @@ fun TerminalScreen(
             onConfirm = { newTitle ->
                 if (TerminalRepository.renameTab(renameSession.sessionId, newTitle)) {
                     renameTarget = null
+                }
+            },
+        )
+    }
+
+    val urlToOpen = pendingUrl
+    if (urlToOpen != null) {
+        AlertDialog(
+            onDismissRequest = { pendingUrl = null },
+            title = { Text("Open link?") },
+            text = {
+                Column {
+                    Text(
+                        text = "Open this address in your browser?",
+                        fontSize = 13.sp,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = urlToOpen,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 13.sp,
+                        modifier = Modifier.testTag("url_dialog_address"),
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingUrl = null
+                        val opener = urlOpener ?: TerminalViewActions::openUrlExternally
+                        if (!opener(context, urlToOpen)) {
+                            Toast.makeText(
+                                context,
+                                "No app can open this link",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        }
+                    },
+                    modifier = Modifier.testTag("url_dialog_open"),
+                ) {
+                    Text("Open")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingUrl = null },
+                    modifier = Modifier.testTag("url_dialog_cancel"),
+                ) {
+                    Text("Cancel")
                 }
             },
         )
