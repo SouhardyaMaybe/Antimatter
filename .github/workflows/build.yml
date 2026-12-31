@@ -16,6 +16,154 @@ env:
   EXPECTED_DEBUG_CERT_SHA256: dae886c0672ca945846ebd928078fc9f79662692e5151231c2aa0d088a9e6061
 
 jobs:
+  test-bootstrap-plan:
+    name: Plan x86_64 test bootstrap
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.resolve.outputs.commit }}
+      image: ${{ steps.resolve.outputs.image }}
+      inputs_hash: ${{ steps.resolve.outputs.inputs_hash }}
+      deb_names: ${{ steps.resolve.outputs.deb_names }}
+      tier1_packages: ${{ steps.resolve.outputs.tier1_packages }}
+      tier2_packages: ${{ steps.resolve.outputs.tier2_packages }}
+      tier3_packages: ${{ steps.resolve.outputs.tier3_packages }}
+      tier4_packages: ${{ steps.resolve.outputs.tier4_packages }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Checkout pinned termux-packages
+        run: |
+          set -euo pipefail
+          COMMIT="$(tr -d '[:space:]' < bootstrap/termux-packages.commit)"
+          TP_DIR="$RUNNER_TEMP/termux-packages"
+          rm -rf "$TP_DIR"
+          git init -q "$TP_DIR"
+          git -C "$TP_DIR" remote add origin https://github.com/termux/termux-packages.git
+          git -C "$TP_DIR" fetch --depth 1 origin "$COMMIT"
+          git -C "$TP_DIR" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$TP_DIR" rev-parse HEAD)" = "$COMMIT"
+
+      - name: Resolve minimal x86_64 test closure
+        id: resolve
+        run: |
+          python3 bootstrap/resolve_test_packages.py \
+            --termux-dir "$RUNNER_TEMP/termux-packages" \
+            --json-out bootstrap-test-plan.json \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Upload test bootstrap plan
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bootstrap-test-plan
+          path: bootstrap-test-plan.json
+          retention-days: 7
+
+  test-bootstrap-tier1:
+    name: Test bootstrap tier1 (x86_64)
+    needs: test-bootstrap-plan
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier1
+      packages: ${{ needs.test-bootstrap-plan.outputs.tier1_packages }}
+      previous_packages: ''
+      previous_tier: ''
+      inputs_hash: ${{ needs.test-bootstrap-plan.outputs.inputs_hash }}
+      commit: ${{ needs.test-bootstrap-plan.outputs.commit }}
+      image: ${{ needs.test-bootstrap-plan.outputs.image }}
+      arch: x86_64
+      cache_key_prefix: bootstrap-test-data-v1
+      timeout_minutes: 120
+      upload_debs: false
+
+  test-bootstrap-tier2:
+    name: Test bootstrap tier2 (x86_64)
+    needs: [test-bootstrap-plan, test-bootstrap-tier1]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier2
+      packages: ${{ needs.test-bootstrap-plan.outputs.tier2_packages }}
+      previous_packages: ${{ needs.test-bootstrap-plan.outputs.tier1_packages }}
+      previous_tier: tier1
+      inputs_hash: ${{ needs.test-bootstrap-plan.outputs.inputs_hash }}
+      commit: ${{ needs.test-bootstrap-plan.outputs.commit }}
+      image: ${{ needs.test-bootstrap-plan.outputs.image }}
+      arch: x86_64
+      cache_key_prefix: bootstrap-test-data-v1
+      timeout_minutes: 120
+      upload_debs: false
+
+  test-bootstrap-tier3:
+    name: Test bootstrap tier3 (x86_64)
+    needs: [test-bootstrap-plan, test-bootstrap-tier2]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier3
+      packages: ${{ needs.test-bootstrap-plan.outputs.tier3_packages }}
+      previous_packages: ${{ needs.test-bootstrap-plan.outputs.tier1_packages }} ${{ needs.test-bootstrap-plan.outputs.tier2_packages }}
+      previous_tier: tier2
+      inputs_hash: ${{ needs.test-bootstrap-plan.outputs.inputs_hash }}
+      commit: ${{ needs.test-bootstrap-plan.outputs.commit }}
+      image: ${{ needs.test-bootstrap-plan.outputs.image }}
+      arch: x86_64
+      cache_key_prefix: bootstrap-test-data-v1
+      timeout_minutes: 90
+      upload_debs: false
+
+  test-bootstrap-tier4:
+    name: Test bootstrap tier4 (x86_64)
+    needs: [test-bootstrap-plan, test-bootstrap-tier3]
+    uses: ./.github/workflows/bootstrap-tier.yml
+    with:
+      tier: tier4
+      packages: ${{ needs.test-bootstrap-plan.outputs.tier4_packages }}
+      previous_packages: ${{ needs.test-bootstrap-plan.outputs.tier1_packages }} ${{ needs.test-bootstrap-plan.outputs.tier2_packages }} ${{ needs.test-bootstrap-plan.outputs.tier3_packages }}
+      previous_tier: tier3
+      inputs_hash: ${{ needs.test-bootstrap-plan.outputs.inputs_hash }}
+      commit: ${{ needs.test-bootstrap-plan.outputs.commit }}
+      image: ${{ needs.test-bootstrap-plan.outputs.image }}
+      arch: x86_64
+      cache_key_prefix: bootstrap-test-data-v1
+      timeout_minutes: 120
+      upload_debs: true
+
+  test-bootstrap-assemble:
+    name: Assemble x86_64 test bootstrap
+    needs: [test-bootstrap-plan, test-bootstrap-tier4]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      - name: Download built test debs
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: bootstrap-debs
+          path: ci-data/data/output
+
+      - name: Assemble minimal test archive
+        env:
+          EXPECTED_DEBS: ${{ needs.test-bootstrap-plan.outputs.deb_names }}
+        run: |
+          set -euo pipefail
+          python3 bootstrap/assemble_test.py \
+            --debs-dir ci-data/data/output \
+            --expected-debs "$EXPECTED_DEBS" \
+            --out-dir dist-test
+          ls -lh dist-test
+          test -s dist-test/bootstrap-test-x86_64.zip
+          cat dist-test/bootstrap-test-x86_64.zip.sha256
+
+      - name: Upload x86_64 test bootstrap
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: bootstrap-test-x86_64
+          path: |
+            dist-test/bootstrap-test-x86_64.zip
+            dist-test/bootstrap-test-x86_64.zip.sha256
+          if-no-files-found: error
+          retention-days: 7
+
   rust-checks:
     name: Rust checks (fmt, clippy, test)
     runs-on: ubuntu-latest
@@ -219,7 +367,7 @@ jobs:
 
   android-instrumented-test:
     name: Instrumented test (x86_64 emulator)
-    needs: rust-checks
+    needs: [rust-checks, test-bootstrap-assemble]
     runs-on: ubuntu-latest
     env:
       ANTIMATTER_DEBUG_KEYSTORE_PASSWORD: ${{ secrets.DEBUG_KEYSTORE_PASSWORD }}
@@ -228,6 +376,19 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      - name: Download x86_64 test bootstrap
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: bootstrap-test-x86_64
+          path: android/app/src/androidTest/assets
+
+      - name: Verify test bootstrap asset is staged
+        run: |
+          set -euo pipefail
+          ls -lh android/app/src/androidTest/assets
+          test -s android/app/src/androidTest/assets/bootstrap-test-x86_64.zip
+          test -s android/app/src/androidTest/assets/bootstrap-test-x86_64.zip.sha256
 
       - name: Install Rust stable + cargo-ndk
         uses: dtolnay/rust-toolchain@stable

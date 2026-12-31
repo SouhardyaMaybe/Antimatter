@@ -34,6 +34,14 @@ on:
         required: false
         type: boolean
         default: false
+      arch:
+        required: false
+        type: string
+        default: aarch64
+      cache_key_prefix:
+        required: false
+        type: string
+        default: bootstrap-data-v1
 
 permissions:
   contents: read
@@ -73,16 +81,16 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ci-data
-          key: bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
+          key: ${{ inputs.cache_key_prefix }}-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
           restore-keys: |
-            bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.previous_tier }}-state
+            ${{ inputs.cache_key_prefix }}-${{ inputs.inputs_hash }}-${{ inputs.previous_tier }}-state
 
       - name: Restore bootstrap state (first tier)
         if: inputs.previous_tier == ''
         uses: actions/cache@v6.1.0
         with:
           path: ci-data
-          key: bootstrap-data-v1-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
+          key: ${{ inputs.cache_key_prefix }}-${{ inputs.inputs_hash }}-${{ inputs.tier }}-state
 
       - name: Checkout pinned termux-packages
         env:
@@ -113,10 +121,28 @@ jobs:
           done
           test -n "$(find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit)"
 
+      - name: Check whether tier is already cached
+        id: state
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          skip=true
+          for pkg in $PACKAGES; do
+            test -s "ci-data/data/data/.built-packages/$pkg" || skip=false
+          done
+          if ! find ci-data/data/output -maxdepth 1 -name '*.deb' -print -quit 2>/dev/null | grep -q .; then
+            skip=false
+          fi
+          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+          echo "Tier cached: $skip"
+
       - name: Build tier packages
+        if: steps.state.outputs.skip != 'true'
         env:
           IMAGE: ${{ inputs.image }}
           PACKAGES: ${{ inputs.packages }}
+          BOOTSTRAP_SCRIPT: ${{ inputs.arch == 'x86_64' && 'bootstrap/build-test-packages.sh' || 'bootstrap/build-packages.sh' }}
         run: |
           set -euo pipefail
           read -r -a PKGS <<< "$PACKAGES"

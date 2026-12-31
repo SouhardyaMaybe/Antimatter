@@ -1,0 +1,5 @@
+# Roots for the minimal x86_64 emulator test userland only.
+# Production arm64 packages are defined in packages.txt.
+bash
+bash-completion
+coreutils

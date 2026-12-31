@@ -91,4 +91,4 @@ docker run --rm --init \
   -v "$TP_DIR:/home/builder/termux-packages" \
   -v "$PWD/ci-data/data:/data" \
   "$IMAGE" \
-  bash /antimatter/bootstrap/build-packages.sh "$@"
+  bash "/antimatter/${BOOTSTRAP_SCRIPT:-bootstrap/build-packages.sh}" "$@"

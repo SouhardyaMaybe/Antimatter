@@ -1,0 +1,6 @@
+# Build tiers for the minimal x86_64 test-only userland (emulator tests).
+# Resolved closure must match exactly; dependencies precede dependents.
+tier1: ca-certificates libandroid-support libc++ libiconv ncurses pcre2 zlib
+tier2: libandroid-selinux libgmp openssl3 readline
+tier3: bash openssl
+tier4: bash-completion coreutils
