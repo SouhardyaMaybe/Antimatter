@@ -188,7 +188,8 @@ def assemble_test(
         assemble.add_with_parents(directories, "bin/sh")
 
     for required in REQUIRED_FILES:
-        if required not in files:
+        # Packages such as coreutils ship applets as symlinks to one binary.
+        if required not in files and required not in symlinks:
             raise TestAssembleError(f"test bootstrap is missing required file: {required}")
     for required in REQUIRED_DIRECTORIES:
         directories.add(required)
