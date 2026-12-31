@@ -53,9 +53,6 @@ object RealPtyBootstrap {
                         val name = entry.name
                         require(safeRelative(name)) { "Unsafe archive entry $name" }
                         require(!name.startsWith("usr/")) { "Archive entry must be prefix-relative: $name" }
-                        if (name in metadataFiles) {
-                            continue
-                        }
                         val destination = File(staging, name)
                         destination.parentFile?.let { parent ->
                             check(parent.exists() || parent.mkdirs()) {
