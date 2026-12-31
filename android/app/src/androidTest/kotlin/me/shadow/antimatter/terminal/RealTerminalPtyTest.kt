@@ -14,7 +14,6 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
-import androidx.compose.ui.test.onAllNodes
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
@@ -34,7 +33,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import kotlin.math.abs
-import kotlin.math.max
 
 /**
  * End-to-end instrumented tests against the real Rust PTY backend and a real
@@ -180,7 +178,7 @@ class RealTerminalPtyTest {
         val sessionId = createRealTab()
         waitForSnapshot(sessionId) { snapshotText(it).contains("$") }
         // Draw the URL away from the first row so row-height drift is exercised.
-        write(sessionId, "printf '\\033[2J\\033[13;1H$line\\n'\n")
+        write(sessionId, "printf '\\033[2J\\033[13;1HCHECK https://example.com/device\\x2durl ok\\n'\n")
         waitForSnapshot(sessionId, timeoutMs = 10_000) { snapshot ->
             snapshotText(snapshot).contains(line)
         }
@@ -220,7 +218,7 @@ class RealTerminalPtyTest {
         val sessionId = createRealTab()
         waitForSnapshot(sessionId) { snapshotText(it).contains("$") }
         val line = "alpha selectme beta"
-        write(sessionId, "printf '\\033[2J\\033[4;1H$line\\n'\n")
+        write(sessionId, "printf '\\033[2J\\033[4;1Halpha select\\x6de beta\\n'\n")
         waitForSnapshot(sessionId, timeoutMs = 10_000) { snapshot ->
             snapshotText(snapshot).contains(line)
         }
