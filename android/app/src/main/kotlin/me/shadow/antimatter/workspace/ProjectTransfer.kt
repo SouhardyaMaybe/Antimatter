@@ -283,6 +283,8 @@ object ProjectTransfer {
         return builder.toString().trim('.', ' ').take(64).trimEnd('.', ' ')
     }
 
+    fun mimeTypeForName(name: String): String = mimeTypeFor(name)
+
     private fun mimeTypeFor(name: String): String {
         val dot = name.lastIndexOf('.')
         if (dot <= 0 || dot == name.length - 1) return "application/octet-stream"
@@ -296,4 +298,322 @@ object ProjectTransfer {
         if (raw.indexOf('/') >= 0 || raw.indexOf('\\') >= 0 || raw.indexOf('\u0000') >= 0) return null
         return raw
     }
+    // ---------------------------------------------------------------------
+    // In-project file operations used by the file explorer and text editor.
+    // Every path is canonicalised and verified to stay inside the project.
+    // ---------------------------------------------------------------------
+
+    private fun canonicalProject(project: File): File {
+        val root = canonicalProjectsRoot()
+        val canonical = try {
+            project.canonicalFile
+        } catch (error: IOException) {
+            throw IOException("Cannot resolve project folder", error)
+        }
+        if (canonical == root || !canonical.path.startsWith(root.path + File.separator)) {
+            throw IOException("Project folder is outside app storage")
+        }
+        if (!canonical.isDirectory) throw IOException("Project folder is missing")
+        return canonical
+    }
+
+    private fun canonicalProjectsRoot(): File {
+        val root = try {
+            ensureProjectsDir().canonicalFile
+        } catch (error: IOException) {
+            throw IOException("Cannot resolve projects folder", error)
+        }
+        return root
+    }
+
+    private fun ensureInside(root: File, candidate: File): File {
+        val canonical = try {
+            candidate.canonicalFile
+        } catch (error: IOException) {
+            throw IOException("Cannot resolve path", error)
+        }
+        if (canonical != root && !canonical.path.startsWith(root.path + File.separator)) {
+            throw IOException("Path is outside the project")
+        }
+        return canonical
+    }
+
+    fun validateEntryName(raw: String): String {
+        val name = raw.trim()
+        if (name.isEmpty()) throw IOException("Name cannot be empty")
+        if (name == "." || name == "..") throw IOException("Invalid name")
+        if (name.length > 128) throw IOException("Name is too long")
+        if (name.any { it == '/' || it == '\\' || it == '\u0000' || it.isISOControl() }) {
+            throw IOException("Name contains invalid characters")
+        }
+        return name
+    }
+
+    /** Resolves a slash-separated relative path inside [project]; empty is the project root. */
+    fun resolveProjectPath(project: File, relativePath: String): File {
+        val root = canonicalProject(project)
+        if (relativePath.isEmpty()) return root
+        var current = root
+        for (part in relativePath.split('/')) {
+            if (part.isEmpty() || part == "." || part == ".." ||
+                part.contains('\\') || part.contains('\u0000')
+            ) {
+                throw IOException("Invalid path")
+            }
+            current = File(current, part)
+        }
+        return ensureInside(root, current)
+    }
+
+    fun relativePathOf(project: File, file: File): String {
+        val root = canonicalProject(project)
+        val canonical = ensureInside(root, file)
+        if (canonical == root) return ""
+        val relative = root.toPath().relativize(canonical.toPath()).toString()
+        return relative.replace(File.separatorChar, '/')
+    }
+
+    fun listChildren(project: File, relativeDir: String): List<File> {
+        val dir = resolveProjectPath(project, relativeDir)
+        if (!dir.isDirectory) throw IOException("Folder is missing")
+        val children = dir.listFiles() ?: emptyList()
+        return children
+            .filterNot { Files.isSymbolicLink(it.toPath()) }
+            .sortedWith(
+                compareByDescending<File> { it.isDirectory }
+                    .thenBy { it.name.lowercase() }
+                    .thenBy { it.name },
+            )
+    }
+
+    /** Relative paths of every directory inside [project], including "" for the root. */
+    fun listDirectories(project: File): List<String> {
+        val root = canonicalProject(project)
+        val result = ArrayList<String>()
+        fun visit(dir: File, relative: String) {
+            result.add(relative)
+            val children = dir.listFiles() ?: return
+            for (child in children) {
+                if (Files.isSymbolicLink(child.toPath())) continue
+                if (!child.isDirectory) continue
+                val childRelative = if (relative.isEmpty()) child.name else "$relative/${child.name}"
+                visit(child, childRelative)
+            }
+        }
+        visit(root, "")
+        return result.sorted()
+    }
+
+    fun projectDisplayPath(project: File, file: File): String {
+        val relative = relativePathOf(project, file)
+        return if (relative.isEmpty()) project.name else "${project.name}/$relative"
+    }
+
+    fun createEntry(project: File, relativeDir: String, rawName: String, directory: Boolean): File {
+        val root = canonicalProject(project)
+        val dir = resolveProjectPath(project, relativeDir)
+        if (!dir.isDirectory) throw IOException("Folder is missing")
+        val name = validateEntryName(rawName)
+        val destination = ensureInside(root, File(dir, name))
+        if (destination.parentFile != dir) throw IOException("Invalid name")
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("A file or folder named \"$name\" already exists")
+        }
+        if (directory) {
+            if (!destination.mkdir()) throw IOException("Cannot create folder $name")
+        } else {
+            val created = try {
+                destination.createNewFile()
+            } catch (error: IOException) {
+                throw IOException("Cannot create file $name", error)
+            }
+            if (!created) throw IOException("A file or folder named \"$name\" already exists")
+        }
+        return destination
+    }
+
+    fun renameEntry(project: File, file: File, rawNewName: String): File {
+        val root = canonicalProject(project)
+        val source = ensureInside(root, file)
+        if (source == root) throw IOException("Cannot rename the project folder here")
+        if (Files.isSymbolicLink(file.toPath())) throw IOException("Cannot modify symbolic links")
+        if (!source.exists()) throw IOException("File or folder is missing")
+        val name = validateEntryName(rawNewName)
+        val destination = ensureInside(root, File(source.parentFile, name))
+        if (destination.parentFile != source.parentFile) throw IOException("Invalid name")
+        if (destination == source) return source
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("A file or folder named \"$name\" already exists")
+        }
+        try {
+            Files.move(source.toPath(), destination.toPath())
+        } catch (error: IOException) {
+            throw IOException("Cannot rename to $name", error)
+        }
+        return destination
+    }
+
+    fun moveEntry(project: File, file: File, targetRelativeDir: String): File {
+        val root = canonicalProject(project)
+        val source = ensureInside(root, file)
+        if (source == root) throw IOException("Cannot move the project folder here")
+        if (Files.isSymbolicLink(file.toPath())) throw IOException("Cannot modify symbolic links")
+        if (!source.exists()) throw IOException("File or folder is missing")
+        val targetDir = resolveProjectPath(project, targetRelativeDir)
+        if (!targetDir.isDirectory) throw IOException("Destination folder is missing")
+        if (targetDir == source.parentFile) throw IOException("Already in that folder")
+        if (source.isDirectory &&
+            (targetDir == source || targetDir.path.startsWith(source.path + File.separator))
+        ) {
+            throw IOException("Cannot move a folder inside itself")
+        }
+        val destination = ensureInside(root, File(targetDir, source.name))
+        if (destination.parentFile != targetDir) throw IOException("Invalid destination")
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("A file or folder named \"${source.name}\" already exists there")
+        }
+        try {
+            Files.move(source.toPath(), destination.toPath())
+        } catch (error: IOException) {
+            throw IOException("Cannot move ${source.name}", error)
+        }
+        return destination
+    }
+
+    fun deleteEntry(project: File, file: File) {
+        val root = canonicalProject(project)
+        val target = ensureInside(root, file)
+        if (target == root) throw IOException("Cannot delete the project folder here")
+        if (Files.isSymbolicLink(file.toPath())) {
+            if (!Files.deleteIfExists(file.toPath())) throw IOException("Entry is missing")
+            return
+        }
+        if (!target.exists()) throw IOException("Entry is missing")
+        if (!target.deleteRecursively()) {
+            if (target.exists()) throw IOException("Cannot delete ${target.name}")
+        }
+    }
+
+    fun renameProject(project: File, rawNewName: String): File {
+        val root = canonicalProjectsRoot()
+        val source = canonicalProject(project)
+        if (source.parentFile != root) throw IOException("Project folder is outside app storage")
+        val name = sanitizeProjectName(rawNewName)
+        if (name.isEmpty()) throw IOException("Project name is empty or invalid")
+        val destination = ensureInside(root, File(root, name))
+        if (destination == source) return source
+        if (Files.exists(destination.toPath(), LinkOption.NOFOLLOW_LINKS)) {
+            throw IOException("A project named \"$name\" already exists")
+        }
+        try {
+            Files.move(source.toPath(), destination.toPath())
+        } catch (error: IOException) {
+            throw IOException("Cannot rename project to $name", error)
+        }
+        return destination
+    }
+
+    fun deleteProject(project: File) {
+        val root = canonicalProjectsRoot()
+        val target = canonicalProject(project)
+        if (target.parentFile != root) throw IOException("Project folder is outside app storage")
+        if (!target.deleteRecursively() && target.exists()) {
+            throw IOException("Cannot delete project ${target.name}")
+        }
+    }
+
+    private const val MAX_EDITABLE_FILE_BYTES = 1_000_000
+
+    data class TextFileContent(
+        val text: String,
+        val truncated: Boolean,
+    )
+
+    fun readTextFile(file: File): TextFileContent {
+        if (!file.isFile) throw IOException("File is missing")
+        if (file.length() > MAX_EDITABLE_FILE_BYTES) {
+            throw IOException("File is too large to edit (${file.length()} bytes)")
+        }
+        val bytes = try {
+            file.readBytes()
+        } catch (error: IOException) {
+            throw IOException("Cannot read ${file.name}", error)
+        }
+        if (bytes.any { it == 0.toByte() }) {
+            throw IOException("${file.name} is not a text file")
+        }
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        val text = try {
+            decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
+        } catch (_: java.nio.charset.CharacterCodingException) {
+            throw IOException("${file.name} is not a UTF-8 text file")
+        }
+        return TextFileContent(text = text, truncated = false)
+    }
+
+    fun writeTextFile(file: File, content: String) {
+        val bytes = content.toByteArray(Charsets.UTF_8)
+        if (bytes.size > MAX_EDITABLE_FILE_BYTES) {
+            throw IOException("File is too large to save")
+        }
+        if (file.parentFile?.let { !it.isDirectory } != false) {
+            throw IOException("Folder is missing")
+        }
+        val temp = File(file.parentFile, ".${file.name}.saving")
+        try {
+            FileOutputStream(temp, false).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            try {
+                Files.move(
+                    temp.toPath(),
+                    file.toPath(),
+                    java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                )
+            } catch (error: IOException) {
+                if (!temp.renameTo(file)) throw error
+            }
+        } catch (error: IOException) {
+            runCatching { temp.delete() }
+            throw IOException("Cannot save ${file.name}", error)
+        } finally {
+            runCatching { if (temp.exists()) temp.delete() }
+        }
+    }
+
+    /** Content URI served read-only by ProjectShareProvider for a file inside a project. */
+    fun shareUri(context: Context, file: File): Uri {
+        val root = canonicalProjectsRoot()
+        val canonical = ensureInside(root, file)
+        if (canonical == root) throw IOException("Cannot share the projects folder")
+        if (!canonical.isFile) throw IOException("Only files can be shared")
+        val relative = root.toPath().relativize(canonical.toPath())
+        val builder = Uri.Builder()
+            .scheme("content")
+            .authority("${context.applicationContext.packageName}.files")
+        for (part in relative) {
+            builder.appendPath(part.toString())
+        }
+        return builder.build()
+    }
+
+    fun buildShareFileIntent(context: Context, file: File): Intent {
+        val uri = shareUri(context, file)
+        return Intent(Intent.ACTION_SEND).apply {
+            type = mimeTypeForName(file.name)
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    fun shareFile(context: Context, file: File): Boolean = runCatching {
+        val chooser = Intent.createChooser(buildShareFileIntent(context, file), "Share file")
+        if (context !is android.app.Activity) {
+            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }.isSuccess
 }

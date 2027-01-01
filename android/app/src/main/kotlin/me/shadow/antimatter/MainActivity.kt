@@ -19,6 +19,8 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -70,6 +72,8 @@ private fun AntimatterApp() {
     val installState by stateFlow.collectAsState()
     var attempt by remember { mutableStateOf(0) }
     var showTerminal by remember { mutableStateOf(false) }
+    var shellGeneration by rememberSaveable { mutableStateOf(0) }
+    val shellStateHolder = rememberSaveableStateHolder()
     var permissionAskedThisSession by remember { mutableStateOf(false) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -125,15 +129,22 @@ private fun AntimatterApp() {
     if (showTerminal) {
         TerminalScreen(
             onExit = { showTerminal = false },
+            onLastSessionExited = {
+                // If the last shell exits, start fresh at Chat.
+                shellGeneration += 1
+                showTerminal = false
+            },
             modifier = Modifier.fillMaxSize(),
         )
     } else {
-        AppShell(
-            installState = installState,
-            onRetry = { attempt += 1 },
-            onOpenTerminal = { openTerminal() },
-            modifier = Modifier.fillMaxSize(),
-        )
+        shellStateHolder.SaveableStateProvider("shell-$shellGeneration") {
+            AppShell(
+                installState = installState,
+                onRetry = { attempt += 1 },
+                onOpenTerminal = { openTerminal() },
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 

@@ -1,9 +1,10 @@
 package me.shadow.antimatter.terminal
 
 import android.content.Context
+import android.graphics.Paint
+import android.graphics.Typeface
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -27,20 +28,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.contextmenu.builder.item
 import androidx.compose.foundation.text.contextmenu.modifier.appendTextContextMenuComponents
+import androidx.compose.foundation.text.selection.LocalTextSelectionColors
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.text.selection.TextSelectionColors
 import androidx.compose.foundation.text.selection.rememberSelectionState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -70,11 +73,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
@@ -86,6 +91,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import me.shadow.antimatter.ui.AppIcon
+import me.shadow.antimatter.ui.AppIconKind
+import me.shadow.antimatter.ui.IconTapTarget
+import me.shadow.antimatter.ui.RoundIconButton
 import me.shadow.antimatter.uniffi.TerminalRun
 import me.shadow.antimatter.uniffi.TerminalSnapshot
 import kotlin.math.abs
@@ -97,6 +106,7 @@ private const val ATTR_ITALIC = 2
 private const val ATTR_UNDERLINE = 4
 private const val ATTR_DIM = 8
 private const val ATTR_CURSOR = 16
+private const val DEFAULT_CELL_BG = 0xFF000000.toInt()
 
 private const val DEFAULT_FONT_SIZE_SP = 13f
 private const val MIN_FONT_SIZE_SP = 8f
@@ -113,8 +123,14 @@ private val TerminalDefaultForeground = Color(0xFFE0E0E0)
 private val KeyRowBackground = Color(0xFF181818)
 private val KeySelectedBackground = Color(0xFF352747)
 private val DrawerBackground = Color(0xFF151515)
-private val DrawerCardBackground = Color(0xFF202020)
-private val DrawerSelectedCardBackground = Color(0xFF2D2438)
+private val DrawerSelectedRowBackground = Color(0xFF2D2438)
+private val HeaderButtonBackground = Color(0xFF1C1C1C)
+private val SelectionHighlight = Color(0xFF6C4AB6)
+private val SelectionHandle = Color(0xFFD6B8FF)
+private val TerminalSelectionColors = TextSelectionColors(
+    handleColor = SelectionHandle,
+    backgroundColor = SelectionHighlight,
+)
 
 private enum class ModifierKey { CTRL, ALT }
 
@@ -150,6 +166,7 @@ fun TerminalScreen(
     modifier: Modifier = Modifier,
     urlOpener: ((Context, String) -> Boolean)? = null,
     textSharer: ((Context, String) -> Boolean)? = null,
+    onLastSessionExited: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
@@ -168,6 +185,7 @@ fun TerminalScreen(
     var ctrlPending by remember { mutableStateOf(false) }
     var altPending by remember { mutableStateOf(false) }
     var sessionsOpen by remember { mutableStateOf(false) }
+    var headerMenuOpen by remember { mutableStateOf(false) }
     var creatingSession by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<TerminalTab?>(null) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
@@ -178,8 +196,17 @@ fun TerminalScreen(
     val scrollRequestCount = remember { intArrayOf(0) }
     val lastScrollRequestAt = remember { longArrayOf(0L) }
 
-    val charWidthPx = with(density) { fontSizeSp.sp.toPx() } * CHAR_WIDTH_RATIO
+    // Measure the real monospace advance so row layout, PTY columns and URL
+    // hit-testing all share the exact same cell geometry.
+    val charWidthPx = remember(fontSizeSp, density.density, density.fontScale) {
+        val paint = Paint(Typeface.MONOSPACE)
+        val textSizePx = with(density) { fontSizeSp.sp.toPx() }
+        paint.textSize = textSizePx
+        val measured = paint.measureText("M")
+        if (measured > 0f) measured else textSizePx * CHAR_WIDTH_RATIO
+    }
     val lineHeightPx = with(density) { (fontSizeSp * LINE_HEIGHT_RATIO).sp.toPx() }
+    val lineHeightDp = with(density) { lineHeightPx.toDp() }
     val effectiveScrollOffset = scrollOverrideState.value ?: snapshot?.scrollbackOffset ?: 0
     val desiredCols = if (viewportSize.width > 0 && charWidthPx > 0f) {
         (viewportSize.width / charWidthPx).toInt().coerceIn(20, 300)
@@ -196,6 +223,8 @@ fun TerminalScreen(
         fontFamily = FontFamily.Monospace,
         fontSize = fontSizeSp.sp,
         lineHeight = (fontSizeSp * LINE_HEIGHT_RATIO).sp,
+        lineHeightStyle = LineHeightStyle.Default,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
         color = TerminalDefaultForeground,
     )
 
@@ -278,6 +307,8 @@ fun TerminalScreen(
         startFling(id, offset, velocityPxPerSecond, lineHeight)
     }
     val currentCancelFling by rememberUpdatedState<() -> Unit> { cancelFling() }
+    val currentOnExit by rememberUpdatedState(onExit)
+    val currentOnLastSessionExited by rememberUpdatedState(onLastSessionExited)
     val handleTerminalTap by rememberUpdatedState<(Offset) -> Unit> { position ->
         val current = snapshot
         val link = if (current != null) {
@@ -400,6 +431,23 @@ fun TerminalScreen(
                         // reported offset is authoritative (matches or was clamped).
                         scrollOverrideState.value = null
                     }
+                    if (next.exited) {
+                        // The shell ended: close its tab automatically. If this was
+                        // the last tab the app returns to the previous screen.
+                        withContext(Dispatchers.IO) {
+                            TerminalRepository.closeTab(appContext, sessionId)
+                        }
+                        snapshot = null
+                        if (TerminalRepository.state.value.tabs.isEmpty()) {
+                            val lastSessionExit = currentOnLastSessionExited
+                            if (lastSessionExit != null) {
+                                lastSessionExit()
+                            } else {
+                                currentOnExit()
+                            }
+                        }
+                        return@LaunchedEffect
+                    }
                 }
             }
             val fastPoll = scrollOverrideState.value != null ||
@@ -420,7 +468,7 @@ fun TerminalScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(TerminalBackground)
             .testTag("terminal_screen")
             .onPreviewKeyEvent { event ->
                 if (sessionId != null && event.key == Key.Tab) {
@@ -469,34 +517,69 @@ fun TerminalScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp)
-                    .background(Color.Black)
-                    .padding(start = 10.dp, end = 2.dp),
+                    .height(48.dp)
+                    .background(TerminalBackground)
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                RoundIconButton(
+                    tag = "terminal_back",
+                    contentDescription = "Back",
+                    icon = AppIconKind.BACK,
+                    onClick = onExit,
+                    containerColor = HeaderButtonBackground,
+                    tint = Color(0xFFE0E0E0),
+                )
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = activeTab?.title ?: "Terminal",
-                    color = Color(0xFFB0B0B0),
+                    color = Color(0xFFEDEDED),
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 12.sp,
+                    fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                TextButton(
-                    onClick = { sessionsOpen = true },
-                    modifier = Modifier
-                        .height(32.dp)
-                        .testTag("open_sessions"),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFD6B8FF)),
-                ) {
-                    Text(
-                        text = "Sessions",
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        softWrap = false,
+                Box {
+                    RoundIconButton(
+                        tag = "terminal_menu",
+                        contentDescription = "Terminal menu",
+                        icon = AppIconKind.MORE,
+                        onClick = { headerMenuOpen = true },
+                        containerColor = HeaderButtonBackground,
+                        tint = Color(0xFFE0E0E0),
                     )
+                    DropdownMenu(
+                        expanded = headerMenuOpen,
+                        onDismissRequest = { headerMenuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Sessions") },
+                            onClick = {
+                                headerMenuOpen = false
+                                sessionsOpen = true
+                            },
+                            modifier = Modifier.testTag("open_sessions"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("New session") },
+                            onClick = {
+                                headerMenuOpen = false
+                                createSession(fromDrawer = false)
+                            },
+                            enabled = !creatingSession,
+                            modifier = Modifier.testTag("terminal_new_session"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Rename session") },
+                            onClick = {
+                                headerMenuOpen = false
+                                activeTab?.let { renameTarget = it }
+                            },
+                            enabled = activeTab != null,
+                            modifier = Modifier.testTag("terminal_rename"),
+                        )
+                    }
                 }
             }
 
@@ -585,7 +668,6 @@ fun TerminalScreen(
                                 val event = awaitPointerEvent()
                                 val change = event.changes.firstOrNull { it.id == pointerId } ?: break
                                 if (event.changes.count { it.pressed } > 1) break
-                                if (change.isConsumed) break
                                 tracker.addPosition(change.uptimeMillis, change.position)
                                 if (!change.pressed) {
                                     if (dragging) {
@@ -599,8 +681,16 @@ fun TerminalScreen(
                                     } else if (
                                         change.uptimeMillis - down.uptimeMillis < longPressTimeout
                                     ) {
+                                        // Text selection/context menus may consume the
+                                        // child pointer stream; a short tap still opens
+                                        // links or focuses the keyboard.
                                         handleTerminalTap(change.position)
                                     }
+                                    break
+                                }
+                                if (change.isConsumed) {
+                                    // A child (for example a selection gesture) owns
+                                    // the rest of this pointer stream.
                                     break
                                 }
                                 if (!dragging) {
@@ -722,68 +812,69 @@ fun TerminalScreen(
                 } else {
                     val currentSnapshot = snapshot
                     if (currentSnapshot != null) {
-                        SelectionContainer(
-                            state = selectionState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .appendTextContextMenuComponents {
-                                    val selected = selectionState.selectedTexts
-                                    if (selected.isNotEmpty()) {
-                                        item(
-                                            key = ShareSelectionMenuKey,
-                                            label = "Share",
-                                        ) {
-                                            val sharer =
-                                                textSharer ?: TerminalViewActions::shareTextExternally
-                                            val shared = TerminalViewActions.shareSelectedText(
-                                                context = context,
-                                                selected = selected,
-                                                sharer = sharer,
-                                            )
-                                            if (!shared) {
-                                                Toast.makeText(
-                                                    context,
-                                                    "No app can share text",
-                                                    Toast.LENGTH_SHORT,
-                                                ).show()
-                                            }
-                                            close()
-                                            selectionState.clear()
-                                        }
-                                    }
-                                },
+                        CompositionLocalProvider(
+                            LocalTextSelectionColors provides TerminalSelectionColors,
                         ) {
-                            Column(modifier = Modifier.fillMaxSize()) {
-                                currentSnapshot.rows.forEach { row ->
-                                    TerminalRowContent(row.runs, terminalTextStyle)
+                            SelectionContainer(
+                                state = selectionState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .appendTextContextMenuComponents {
+                                        val selected = selectionState.selectedTexts
+                                        if (selected.isNotEmpty()) {
+                                            item(
+                                                key = ShareSelectionMenuKey,
+                                                label = "Share",
+                                            ) {
+                                                val sharer =
+                                                    textSharer ?: TerminalViewActions::shareTextExternally
+                                                val shared = TerminalViewActions.shareSelectedText(
+                                                    context = context,
+                                                    selected = selected,
+                                                    sharer = sharer,
+                                                )
+                                                if (!shared) {
+                                                    Toast.makeText(
+                                                        context,
+                                                        "No app can share text",
+                                                        Toast.LENGTH_SHORT,
+                                                    ).show()
+                                                }
+                                                close()
+                                                selectionState.clear()
+                                            }
+                                        }
+                                    },
+                            ) {
+                                Column(modifier = Modifier.fillMaxSize()) {
+                                    currentSnapshot.rows.forEach { row ->
+                                        TerminalRowContent(
+                                            runs = row.runs,
+                                            textStyle = terminalTextStyle,
+                                            rowHeight = lineHeightDp,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            val exitedSnapshot = snapshot?.takeIf { it.exited }
-            if (exitedSnapshot != null) {
-                Text(
-                    text = "Session ended (${exitedSnapshot.exitStatus.ifEmpty { "exited" }})",
-                    color = Color(0xFFFFB4AB),
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
-            } else if (effectiveScrollOffset > 0) {
-                Text(
-                    text = "Scrollback -$effectiveScrollOffset (${snapshot?.scrollbackLen} lines)",
-                    color = Color(0xFFA0A0A0),
-                    fontSize = 11.sp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color.Black)
-                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                )
+                if (effectiveScrollOffset > 0) {
+                    // Overlay inside the viewport so the indicator never changes
+                    // viewport height (a resize would reset vt100 scrollback).
+                    Text(
+                        text = "Scrollback -$effectiveScrollOffset (${snapshot?.scrollbackLen} lines)",
+                        color = Color(0xFFD0D0D0),
+                        fontSize = 11.sp,
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .fillMaxWidth()
+                            .background(Color(0xCC000000))
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                            .testTag("scrollback_indicator"),
+                    )
+                }
             }
 
             Box(modifier = Modifier.fillMaxWidth().height(1.dp).background(Color(0xFF2A2A2A)))
@@ -844,65 +935,71 @@ fun TerminalScreen(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .fillMaxHeight()
-                    .fillMaxWidth(0.82f)
+                    .fillMaxWidth(0.86f)
                     .testTag("sessions_drawer"),
                 color = DrawerBackground,
                 contentColor = Color(0xFFE8E8E8),
                 shadowElevation = 8.dp,
+                shape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp),
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .safeDrawingPadding()
-                        .padding(12.dp),
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                 ) {
-                    Text(
-                        text = "Sessions",
-                        color = Color(0xFFF0F0F0),
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Button(
-                            onClick = { createSession(fromDrawer = true) },
-                            enabled = !creatingSession,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sessions_new_session"),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        ) {
-                            Text("New session", fontSize = 13.sp, maxLines = 1)
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                sessionsOpen = false
-                                showKeyboard()
-                            },
-                            enabled = sessionId != null,
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sessions_keyboard"),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                            border = BorderStroke(1.dp, Color(0xFF5A4A70)),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFE0E0E0),
-                                disabledContentColor = Color(0xFF666666),
-                            ),
-                        ) {
-                            Text("Keyboard", fontSize = 13.sp, maxLines = 1)
-                        }
+                        Text(
+                            text = "Sessions",
+                            color = Color(0xFFF0F0F0),
+                            fontSize = 17.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconTapTarget(
+                            tag = "sessions_close",
+                            contentDescription = "Close sessions",
+                            icon = AppIconKind.CLOSE,
+                            onClick = { sessionsOpen = false },
+                            tint = Color(0xFFBDBDBD),
+                        )
                     }
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = !creatingSession) {
+                                createSession(fromDrawer = true)
+                            }
+                            .testTag("sessions_new_session")
+                            .padding(horizontal = 4.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        AppIcon(AppIconKind.PLUS, tint = Color(0xFFD6B8FF))
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = "New session",
+                            color = Color(0xFFE8DDFF),
+                            fontSize = 14.sp,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(Color(0xFF2A2A2A)),
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
                     if (tabsState.tabs.isEmpty()) {
                         Text(
                             text = "No sessions",
                             color = Color(0xFFA0A0A0),
                             fontSize = 13.sp,
-                            modifier = Modifier.padding(4.dp),
+                            modifier = Modifier.padding(8.dp),
                         )
                     } else {
                         Column(
@@ -1030,54 +1127,54 @@ private fun SessionRow(
     onRename: () -> Unit,
     onClose: () -> Unit,
 ) {
-    Card(
+    var menuOpen by remember { mutableStateOf(false) }
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        shape = RoundedCornerShape(8.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) DrawerSelectedCardBackground else DrawerCardBackground,
-        ),
+            .background(if (selected) DrawerSelectedRowBackground else Color.Transparent)
+            .clickable(onClick = onSelect)
+            .padding(start = 12.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
+        Text(
+            text = tab.title,
+            color = if (selected) Color(0xFFD6B8FF) else Color(0xFFE0E0E0),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            fontFamily = FontFamily.Monospace,
+            fontSize = 13.sp,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 2.dp, end = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            TextButton(
-                onClick = onSelect,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(40.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                colors = ButtonDefaults.textButtonColors(
-                    contentColor = if (selected) Color(0xFFD6B8FF) else Color(0xFFE0E0E0),
-                ),
+                .weight(1f)
+                .padding(vertical = 14.dp),
+        )
+        Box {
+            IconTapTarget(
+                tag = "session_menu_${tab.sessionId}",
+                contentDescription = "Session actions",
+                icon = AppIconKind.MORE,
+                onClick = { menuOpen = true },
+                tint = Color(0xFFBDBDBD),
+            )
+            DropdownMenu(
+                expanded = menuOpen,
+                onDismissRequest = { menuOpen = false },
             ) {
-                Text(
-                    text = tab.title,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                DropdownMenuItem(
+                    text = { Text("Rename") },
+                    onClick = {
+                        menuOpen = false
+                        onRename()
+                    },
+                    modifier = Modifier.testTag("session_rename"),
                 )
-            }
-            TextButton(
-                onClick = onRename,
-                modifier = Modifier.height(40.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFBDBDBD)),
-            ) {
-                Text("Rename", fontSize = 11.sp, maxLines = 1)
-            }
-            TextButton(
-                onClick = onClose,
-                modifier = Modifier.height(40.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                colors = ButtonDefaults.textButtonColors(contentColor = Color(0xFFFF8A80)),
-            ) {
-                Text("Close", fontSize = 11.sp, maxLines = 1)
+                DropdownMenuItem(
+                    text = { Text("Close") },
+                    onClick = {
+                        menuOpen = false
+                        onClose()
+                    },
+                    modifier = Modifier.testTag("session_close"),
+                )
             }
         }
     }
@@ -1125,40 +1222,53 @@ private fun RenameSessionDialog(
 private fun TerminalRowContent(
     runs: List<TerminalRun>,
     textStyle: TextStyle,
+    rowHeight: androidx.compose.ui.unit.Dp,
 ) {
-    if (runs.isEmpty()) {
-        Text(
-            text = " ",
-            style = textStyle,
-            maxLines = 1,
-            softWrap = false,
-        )
-        return
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(rowHeight),
+    ) {
+        if (runs.isEmpty()) {
+            Text(
+                text = " ",
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+        } else {
+            val builder = AnnotatedString.Builder()
+            for (run in runs) {
+                val cursor = (run.attrs and ATTR_CURSOR) != 0
+                val bold = (run.attrs and ATTR_BOLD) != 0
+                val italic = (run.attrs and ATTR_ITALIC) != 0
+                val underline = (run.attrs and ATTR_UNDERLINE) != 0
+                val dim = (run.attrs and ATTR_DIM) != 0
+                val foreground = if (cursor) TerminalBackground else Color(run.fg)
+                val background = when {
+                    cursor -> TerminalDefaultForeground
+                    run.bg == DEFAULT_CELL_BG -> Color.Unspecified
+                    else -> Color(run.bg)
+                }
+                val span = SpanStyle(
+                    color = if (dim && !cursor) foreground.copy(alpha = 0.65f) else foreground,
+                    background = background,
+                    fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+                    fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+                    textDecoration = if (underline) TextDecoration.Underline else null,
+                )
+                builder.pushStyle(span)
+                builder.append(run.text)
+                builder.pop()
+            }
+            Text(
+                text = builder.toAnnotatedString(),
+                style = textStyle,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Clip,
+            )
+        }
     }
-    val builder = AnnotatedString.Builder()
-    for (run in runs) {
-        val cursor = (run.attrs and ATTR_CURSOR) != 0
-        val bold = (run.attrs and ATTR_BOLD) != 0
-        val italic = (run.attrs and ATTR_ITALIC) != 0
-        val underline = (run.attrs and ATTR_UNDERLINE) != 0
-        val dim = (run.attrs and ATTR_DIM) != 0
-        val foreground = if (cursor) TerminalBackground else Color(run.fg)
-        val background = if (cursor) TerminalDefaultForeground else Color(run.bg)
-        val span = SpanStyle(
-            color = if (dim && !cursor) foreground.copy(alpha = 0.65f) else foreground,
-            background = background,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
-            textDecoration = if (underline) TextDecoration.Underline else null,
-        )
-        builder.pushStyle(span)
-        builder.append(run.text)
-        builder.pop()
-    }
-    Text(
-        text = builder.toAnnotatedString(),
-        style = textStyle,
-        maxLines = 1,
-        softWrap = false,
-    )
 }

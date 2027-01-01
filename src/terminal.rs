@@ -59,7 +59,7 @@ const ANSI_16: [u32; 16] = [
 ];
 const CUBE_LEVELS: [u32; 6] = [0, 95, 135, 175, 215, 255];
 const DEFAULT_FG: i32 = 0xFFE0_E0E0u32 as i32;
-const DEFAULT_BG: i32 = 0xFF10_1010u32 as i32;
+const DEFAULT_BG: i32 = 0xFF00_0000u32 as i32;
 
 /// Error returned by terminal session operations.
 #[derive(Debug, uniffi::Error)]

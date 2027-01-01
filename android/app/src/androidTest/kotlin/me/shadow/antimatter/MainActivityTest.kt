@@ -3,7 +3,6 @@ package me.shadow.antimatter
 import android.content.Context
 import android.os.Build
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -22,28 +21,40 @@ class MainActivityTest {
     val composeTestRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun opensToChatEmptyStateWithDisabledComposer() {
-        composeTestRule.onNodeWithText("Add a model provider").assertIsDisplayed()
+    fun opensToChatEmptyStateWithoutNonWorkingComposer() {
+        composeTestRule.onNodeWithText("No conversations yet").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Add a model provider", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chat_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("chat_send").assertDoesNotExist()
         composeTestRule.onNodeWithText("Hello from Antimatter").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("chat_input").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("chat_send").assertIsNotEnabled()
         composeTestRule.onNodeWithText("Userland SHA-256").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("nav_menu").assertIsDisplayed()
     }
 
     @Test
     fun leftDrawerNavigatesToProjectsAndSettingsAbout() {
         composeTestRule.onNodeWithTag("nav_menu").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("drawer_conversations").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_recents").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_view_all").assertIsDisplayed()
         composeTestRule.onNodeWithTag("drawer_projects").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("drawer_terminal").assertIsDisplayed()
         composeTestRule.onNodeWithTag("drawer_settings").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_new_chat").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("drawer_terminal").assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("drawer_projects").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_more").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("projects_new_project").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("projects_import").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("projects_open_terminal").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("projects_new_project").performClick()
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("project_name_input").assertIsDisplayed()
         composeTestRule.onNodeWithTag("project_create").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("project_import").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("nav_menu").performClick()
         composeTestRule.waitForIdle()
@@ -62,7 +73,7 @@ class MainActivityTest {
     }
 
     @Test
-    fun topBarOpensProjectsAndTerminalEmptyStateThenBackReturnsToChat() {
+    fun projectsMenuOpensTerminalEmptyStateAndBackReturnsToProjects() {
         composeTestRule.activityRule.scenario.onActivity { activity ->
             activity.getSharedPreferences("workspace_ui", Context.MODE_PRIVATE)
                 .edit()
@@ -70,23 +81,30 @@ class MainActivityTest {
                 .commit()
         }
 
-        composeTestRule.onNodeWithTag("top_projects").performClick()
+        composeTestRule.onNodeWithTag("nav_menu").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("project_name_input").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("top_terminal").performClick()
+        composeTestRule.onNodeWithTag("drawer_projects").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_more").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("projects_open_terminal").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("terminal_screen").assertIsDisplayed()
         composeTestRule.onNodeWithText("No terminal sessions").assertIsDisplayed()
         composeTestRule.onNodeWithTag("empty_new_session").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("top_terminal").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("terminal_back").assertIsDisplayed()
         composeTestRule.onNodeWithText("Hello from Antimatter").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("terminal_back").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("nav_more").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("terminal_screen").assertDoesNotExist()
 
         composeTestRule.activityRule.scenario.onActivity { activity ->
             activity.onBackPressedDispatcher.onBackPressed()
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Add a model provider").assertIsDisplayed()
+        composeTestRule.onNodeWithText("No conversations yet").assertIsDisplayed()
     }
 
     @Test

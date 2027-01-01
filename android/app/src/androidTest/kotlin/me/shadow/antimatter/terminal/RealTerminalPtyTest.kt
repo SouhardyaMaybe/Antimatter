@@ -70,15 +70,13 @@ class RealTerminalPtyTest {
             waitForSnapshot(sessionId) { snapshot ->
                 snapshotText(snapshot).contains("$")
             }
-            write(sessionId, "cat antima\u0009")
+            write(sessionId, "cat antima\u0009\n")
             waitForSnapshot(sessionId, timeoutMs = 10_000) { snapshot ->
-                snapshotText(snapshot).contains(unique)
+                snapshotText(snapshot).contains("completion-test")
             }
-            write(sessionId, "\u0003")
-            Thread.sleep(300)
-            write(sessionId, "readl\u0009")
+            write(sessionId, "readl\u0009\n")
             waitForSnapshot(sessionId, timeoutMs = 10_000) { snapshot ->
-                snapshotText(snapshot).contains("readlink ")
+                snapshotText(snapshot).contains("missing operand")
             }
         } finally {
             file.delete()
@@ -90,7 +88,7 @@ class RealTerminalPtyTest {
         val sessionId = createRealTab()
         write(sessionId, "printf 'ENVCHK:%s:%s:%s\\n' \"\$HOME\" \"\$PREFIX\" \"\$TERM\"\n")
         waitForSnapshot(sessionId) { snapshot ->
-            snapshotText(snapshot).contains(
+            snapshotText(snapshot).replace("\n", "").contains(
                 "ENVCHK:${RealPtyBootstrap.HOME}:${RealPtyBootstrap.PREFIX}:xterm-256color",
             )
         }
@@ -127,7 +125,12 @@ class RealTerminalPtyTest {
 
         val snapshot = TerminalRepository.snapshot(sessionId)
         assertNotNull(snapshot)
-        val expectedRows = snapshot!!.rows.map { row ->
+        assertEquals(
+            "Scrollback offset should stay at 12 while the scroll indicator is visible",
+            12,
+            snapshot!!.scrollbackOffset,
+        )
+        val expectedRows = snapshot.rows.map { row ->
             row.runs.joinToString("") { it.text }.trimEnd()
         }
         val viewport = composeRule.onNodeWithTag("terminal_viewport")

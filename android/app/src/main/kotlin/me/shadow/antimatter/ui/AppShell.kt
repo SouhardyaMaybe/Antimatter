@@ -7,9 +7,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,19 +20,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
 import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -43,18 +38,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import me.shadow.antimatter.workspace.FileEditorScreen
+import me.shadow.antimatter.workspace.FileExplorerScreen
 import me.shadow.antimatter.workspace.ProjectsPanel
+import java.io.File
 
 /** Result of the bundled userland check/install flow. */
 sealed interface InstallState {
@@ -69,9 +64,8 @@ sealed interface InstallState {
     data class Unsupported(val message: String) : InstallState
 }
 
-private enum class ShellDestination { CHAT, PROJECTS, SETTINGS }
+private enum class ShellDestination { CHAT, RECENTS, PROJECTS, SETTINGS, ABOUT }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppShell(
     installState: InstallState,
@@ -79,36 +73,43 @@ fun AppShell(
     onOpenTerminal: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val context = LocalContext.current
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     var destinationName by rememberSaveable { mutableStateOf(ShellDestination.CHAT.name) }
     val destination = ShellDestination.entries.firstOrNull { it.name == destinationName }
         ?: ShellDestination.CHAT
-    var aboutOpen by rememberSaveable { mutableStateOf(false) }
+    var openProjectPath by rememberSaveable { mutableStateOf<String?>(null) }
+    var openEditorPath by rememberSaveable { mutableStateOf<String?>(null) }
 
     fun closeDrawer() {
         scope.launch { drawerState.close() }
     }
 
-    fun navigate(target: ShellDestination) {
-        destinationName = target.name
-        aboutOpen = false
-        closeDrawer()
+    fun openDrawer() {
+        scope.launch { drawerState.open() }
     }
 
-    fun openTerminalFromDrawer() {
+    fun navigate(target: ShellDestination) {
+        destinationName = target.name
+        openProjectPath = null
+        openEditorPath = null
         closeDrawer()
-        onOpenTerminal()
     }
 
     BackHandler(enabled = drawerState.isOpen) {
         closeDrawer()
     }
     BackHandler(
-        enabled = destination == ShellDestination.SETTINGS && aboutOpen && !drawerState.isOpen,
+        enabled = !drawerState.isOpen &&
+            (destination == ShellDestination.ABOUT ||
+                destination == ShellDestination.RECENTS ||
+                destination == ShellDestination.SETTINGS ||
+                (destination == ShellDestination.PROJECTS && openProjectPath == null)),
     ) {
-        aboutOpen = false
+        destinationName = when (destination) {
+            ShellDestination.ABOUT -> ShellDestination.SETTINGS.name
+            else -> ShellDestination.CHAT.name
+        }
     }
 
     ModalNavigationDrawer(
@@ -116,71 +117,15 @@ fun AppShell(
         drawerState = drawerState,
         gesturesEnabled = true,
         drawerContent = {
-            ModalDrawerSheet {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 16.dp, bottom = 12.dp),
-                ) {
-                    Text(
-                        text = "Antimatter",
-                        style = MaterialTheme.typography.titleLarge,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
-                    )
-                    DrawerEntry(
-                        label = "Conversations",
-                        tag = "drawer_conversations",
-                        selected = destination == ShellDestination.CHAT && !aboutOpen,
-                        onClick = { navigate(ShellDestination.CHAT) },
-                    )
-                    DrawerEntry(
-                        label = "Projects",
-                        tag = "drawer_projects",
-                        selected = destination == ShellDestination.PROJECTS,
-                        onClick = { navigate(ShellDestination.PROJECTS) },
-                    )
-                    DrawerEntry(
-                        label = "Terminal",
-                        tag = "drawer_terminal",
-                        selected = false,
-                        onClick = { openTerminalFromDrawer() },
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                            .height(1.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant),
-                    )
-                    DrawerEntry(
-                        label = "Settings",
-                        tag = "drawer_settings",
-                        selected = destination == ShellDestination.SETTINGS,
-                        onClick = { navigate(ShellDestination.SETTINGS) },
-                    )
-                }
-            }
+            AppDrawer(
+                destination = destination,
+                onNavigate = ::navigate,
+            )
         },
     ) {
-        val title = when {
-            destination == ShellDestination.SETTINGS && aboutOpen -> "About"
-            destination == ShellDestination.SETTINGS -> "Settings"
-            destination == ShellDestination.PROJECTS -> "Projects"
-            else -> "Chat"
-        }
         Scaffold(
             modifier = Modifier.fillMaxSize(),
             containerColor = MaterialTheme.colorScheme.background,
-            topBar = {
-                AppTopBar(
-                    title = title,
-                    showBack = destination == ShellDestination.SETTINGS && aboutOpen,
-                    onBack = { aboutOpen = false },
-                    onMenu = { scope.launch { drawerState.open() } },
-                    onOpenTerminal = onOpenTerminal,
-                    onOpenProjects = { navigate(ShellDestination.PROJECTS) },
-                )
-            },
         ) { innerPadding ->
             Column(
                 modifier = Modifier
@@ -189,8 +134,44 @@ fun AppShell(
                     .imePadding(),
             ) {
                 InstallStatusBanner(installState = installState, onRetry = onRetry)
+                val project = openProjectPath?.let { File(it) }?.takeIf { it.isDirectory }
+                val editorFile = openEditorPath?.let { File(it) }?.takeIf { it.isFile }
                 when {
+                    destination == ShellDestination.PROJECTS &&
+                        project != null &&
+                        editorFile != null -> FileEditorScreen(
+                            project = project,
+                            file = editorFile,
+                            onBack = { openEditorPath = null },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
+                        )
+
+                    destination == ShellDestination.PROJECTS && project != null -> FileExplorerScreen(
+                        project = project,
+                        onBack = {
+                            openEditorPath = null
+                            openProjectPath = null
+                        },
+                        onOpenFile = { file -> openEditorPath = file.absolutePath },
+                        onTerminalOpened = onOpenTerminal,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+
                     destination == ShellDestination.CHAT -> ChatScreen(
+                        onOpenDrawer = ::openDrawer,
+                        onNavigate = ::navigate,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    )
+
+                    destination == ShellDestination.RECENTS -> RecentsScreen(
+                        onBack = { destinationName = ShellDestination.CHAT.name },
+                        onNewChat = { destinationName = ShellDestination.CHAT.name },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -200,18 +181,25 @@ fun AppShell(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
+                        onOpenDrawer = ::openDrawer,
+                        onOpenProject = { dir ->
+                            openEditorPath = null
+                            openProjectPath = dir.absolutePath
+                        },
                         onTerminalOpened = onOpenTerminal,
                     )
 
-                    destination == ShellDestination.SETTINGS && aboutOpen -> AboutScreen(
+                    destination == ShellDestination.ABOUT -> AboutScreen(
                         installState = installState,
+                        onBack = { destinationName = ShellDestination.SETTINGS.name },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
                     )
 
                     else -> SettingsScreen(
-                        onOpenAbout = { aboutOpen = true },
+                        onOpenDrawer = ::openDrawer,
+                        onOpenAbout = { destinationName = ShellDestination.ABOUT.name },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -223,91 +211,98 @@ fun AppShell(
 }
 
 @Composable
-private fun DrawerEntry(
-    label: String,
-    tag: String,
-    selected: Boolean,
-    onClick: () -> Unit,
+private fun AppDrawer(
+    destination: ShellDestination,
+    onNavigate: (ShellDestination) -> Unit,
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .testTag(tag)
-            .background(
-                if (selected) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    ModalDrawerSheet(
+        modifier = Modifier.testTag("app_drawer"),
+        drawerContainerColor = MaterialTheme.colorScheme.surface,
     ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (selected) {
-                MaterialTheme.colorScheme.onSecondaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AppTopBar(
-    title: String,
-    showBack: Boolean,
-    onBack: () -> Unit,
-    onMenu: () -> Unit,
-    onOpenTerminal: () -> Unit,
-    onOpenProjects: () -> Unit,
-) {
-    TopAppBar(
-        title = {
+        Column(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(vertical = 12.dp),
+        ) {
             Text(
-                text = title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = "Antimatter",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .padding(start = 24.dp, end = 24.dp, top = 20.dp, bottom = 4.dp),
             )
-        },
-        navigationIcon = {
-            if (showBack) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .testTag("nav_back")
-                        .semantics { contentDescription = "Back to settings" },
-                ) {
-                    Text("←", fontSize = 22.sp)
-                }
-            } else {
-                IconButton(
-                    onClick = onMenu,
-                    modifier = Modifier
-                        .testTag("nav_menu")
-                        .semantics { contentDescription = "Open navigation" },
-                ) {
-                    Text("☰", fontSize = 20.sp)
-                }
-            }
-        },
-        actions = {
-            TextButton(
-                onClick = onOpenTerminal,
-                modifier = Modifier.testTag("top_terminal"),
-                contentPadding = PaddingValues(horizontal = 8.dp),
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 24.dp, end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Terminal", maxLines = 1)
+                Text(
+                    text = "Recents",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onNavigate(ShellDestination.RECENTS) },
+                    modifier = Modifier.testTag("drawer_view_all"),
+                ) {
+                    Text("View all")
+                }
             }
-            TextButton(
-                onClick = onOpenProjects,
-                modifier = Modifier.testTag("top_projects"),
-                contentPadding = PaddingValues(horizontal = 8.dp),
+            Text(
+                text = "No recent conversations",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 24.dp, vertical = 6.dp)
+                    .testTag("drawer_recents"),
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            ListDivider()
+            Spacer(modifier = Modifier.height(8.dp))
+            ListRow(
+                title = "Projects",
+                leadingIcon = AppIconKind.FOLDER,
+                selected = destination == ShellDestination.PROJECTS,
+                modifier = Modifier.testTag("drawer_projects"),
+                onClick = { onNavigate(ShellDestination.PROJECTS) },
+            )
+            Spacer(modifier = Modifier.weight(1f))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Projects", maxLines = 1)
+                RoundIconButton(
+                    tag = "drawer_settings",
+                    contentDescription = "Settings",
+                    icon = AppIconKind.SETTINGS,
+                    onClick = { onNavigate(ShellDestination.SETTINGS) },
+                    containerColor = if (destination == ShellDestination.SETTINGS ||
+                        destination == ShellDestination.ABOUT
+                    ) {
+                        MaterialTheme.colorScheme.secondaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceVariant
+                    },
+                )
+                Spacer(modifier = Modifier.weight(1f))
+                RoundIconButton(
+                    tag = "drawer_new_chat",
+                    contentDescription = "New chat",
+                    icon = AppIconKind.PLUS,
+                    onClick = { onNavigate(ShellDestination.CHAT) },
+                    size = 48.dp,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                )
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable
@@ -396,98 +391,134 @@ private fun InstallStatusBanner(
 }
 
 @Composable
-private fun ChatScreen(modifier: Modifier = Modifier) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(modifier = Modifier.weight(1f))
-        Text(
-            text = "No conversations yet",
-            style = MaterialTheme.typography.titleLarge,
-            textAlign = TextAlign.Center,
+private fun ChatScreen(
+    onOpenDrawer: () -> Unit,
+    onNavigate: (ShellDestination) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        AppTopHeader(
+            title = "Chat",
+            navigationIcon = AppIconKind.MENU,
+            navigationTag = "nav_menu",
+            navigationDescription = "Open navigation",
+            onNavigation = onOpenDrawer,
+            menuActions = listOf(
+                HeaderMenuAction(
+                    label = "Projects",
+                    tag = "chat_menu_projects",
+                    onClick = { onNavigate(ShellDestination.PROJECTS) },
+                ),
+                HeaderMenuAction(
+                    label = "Settings",
+                    tag = "chat_menu_settings",
+                    onClick = { onNavigate(ShellDestination.SETTINGS) },
+                ),
+            ),
         )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Add a model provider",
-            style = MaterialTheme.typography.titleMedium,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "Connecting a model provider is planned for Phase 4. Chat is disabled until then.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
-        )
-        Spacer(modifier = Modifier.weight(1f))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 32.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         ) {
-            OutlinedTextField(
-                value = "",
-                onValueChange = {},
-                enabled = false,
-                placeholder = { Text("Message Antimatter") },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_input"),
-                maxLines = 4,
+            AppIcon(
+                kind = AppIconKind.CHAT,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                iconSize = 46.dp,
             )
-            Spacer(modifier = Modifier.width(8.dp))
-            Button(
-                onClick = {},
-                enabled = false,
-                modifier = Modifier.testTag("chat_send"),
-            ) {
-                Text("Send")
-            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "No conversations yet",
+                style = MaterialTheme.typography.titleLarge,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Add a model provider in a future update to start chatting.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
         }
     }
 }
 
 @Composable
+private fun RecentsScreen(
+    onBack: () -> Unit,
+    onNewChat: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier.fillMaxSize()) {
+        AppTopHeader(
+            title = "Recents",
+            navigationIcon = AppIconKind.BACK,
+            navigationTag = "nav_back",
+            navigationDescription = "Back to chat",
+            onNavigation = onBack,
+            menuActions = listOf(
+                HeaderMenuAction(
+                    label = "New chat",
+                    tag = "recents_new_chat",
+                    onClick = onNewChat,
+                ),
+            ),
+        )
+        ScreenEmptyState(
+            icon = AppIconKind.CHAT,
+            title = "No conversations",
+            message = "Conversations will appear here once chat is available.",
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+    }
+}
+
+@Composable
 private fun SettingsScreen(
+    onOpenDrawer: () -> Unit,
     onOpenAbout: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        Card(
+    Column(modifier = modifier.fillMaxSize()) {
+        AppTopHeader(
+            title = "Settings",
+            navigationIcon = AppIconKind.MENU,
+            navigationTag = "nav_menu",
+            navigationDescription = "Open navigation",
+            onNavigation = onOpenDrawer,
+            menuActions = listOf(
+                HeaderMenuAction(
+                    label = "About",
+                    tag = "settings_menu_about",
+                    onClick = onOpenAbout,
+                ),
+            ),
+        )
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("open_about")
-                .clickable(onClick = onOpenAbout),
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
         ) {
-            Row(
+            ListRow(
+                title = "About",
+                subtitle = "Version and userland information",
+                leadingIcon = AppIconKind.INFO,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "About",
-                        style = MaterialTheme.typography.titleMedium,
+                    .testTag("open_about")
+                    .clickable(onClick = onOpenAbout),
+                trailing = {
+                    AppIcon(
+                        kind = AppIconKind.CHEVRON_RIGHT,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                    Text(
-                        text = "Version and userland information",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                Text(
-                    text = "›",
-                    style = MaterialTheme.typography.titleLarge,
-                )
-            }
+                },
+            )
+            ListDivider()
         }
     }
 }
@@ -495,62 +526,69 @@ private fun SettingsScreen(
 @Composable
 private fun AboutScreen(
     installState: InstallState,
+    onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val version = remember(context) { appVersionText(context) }
     val userlandHash = (installState as? InstallState.Installed)?.sha256
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-    ) {
-        Text(
-            text = "Antimatter",
-            style = MaterialTheme.typography.titleLarge,
+    Column(modifier = modifier.fillMaxSize()) {
+        AppTopHeader(
+            title = "About",
+            navigationIcon = AppIconKind.BACK,
+            navigationTag = "nav_back",
+            navigationDescription = "Back to settings",
+            onNavigation = onBack,
         )
-        Spacer(modifier = Modifier.height(12.dp))
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-            ) {
-                Text(
-                    text = "Version",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = version,
-                    style = MaterialTheme.typography.bodyLarge,
-                    modifier = Modifier.testTag("about_version"),
-                )
-                Spacer(modifier = Modifier.height(16.dp))
-                Text(
-                    text = "Userland SHA-256",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (userlandHash != null) {
-                    SelectionContainer {
-                        Text(
-                            text = userlandHash,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.testTag("about_userland_hash"),
-                        )
-                    }
-                } else {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+        ) {
+            Text(
+                text = "Antimatter",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = "Version",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = version,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.testTag("about_version"),
+            )
+            Spacer(modifier = Modifier.height(20.dp))
+            Text(
+                text = "Userland SHA-256",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            if (userlandHash != null) {
+                SelectionContainer {
                     Text(
-                        text = "Not installed",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = userlandHash,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 18.sp,
                         modifier = Modifier.testTag("about_userland_hash"),
                     )
                 }
+            } else {
+                Text(
+                    text = "Not installed",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("about_userland_hash"),
+                )
             }
         }
     }
