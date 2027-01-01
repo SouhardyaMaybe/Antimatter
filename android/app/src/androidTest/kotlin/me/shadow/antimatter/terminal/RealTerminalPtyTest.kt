@@ -104,6 +104,23 @@ class RealTerminalPtyTest {
         }
         val sessionId = createRealTab()
         waitForSnapshot(sessionId) { snapshotText(it).contains("$") }
+        // Wait until the terminal screen has rendered the live shell and applied
+        // its initial viewport resize before scrolling. A resize after scrolling
+        // legitimately resets vt100's scrollback offset.
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            composeRule.onAllNodes(hasText("$", substring = true), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+        val initialViewport = composeRule.onNodeWithTag("terminal_viewport")
+            .fetchSemanticsNode().boundsInRoot
+        val lineHeightPx = (FONT_SIZE_SP * LINE_HEIGHT_RATIO) *
+            context.resources.displayMetrics.scaledDensity
+        val expectedRows = (initialViewport.height / lineHeightPx).toInt().coerceIn(4, 200)
+        composeRule.waitUntil(timeoutMillis = 10_000) {
+            TerminalRepository.snapshot(sessionId)?.rows?.size == expectedRows
+        }
+        composeRule.waitForIdle()
         write(
             sessionId,
             "clear; i=1; while [ \$i -le 80 ]; do echo \"LINE-\$i\"; i=\$((i+1)); done\n",
@@ -123,6 +140,7 @@ class RealTerminalPtyTest {
                 .fetchSemanticsNodes().isNotEmpty()
         }
 
+        composeRule.onNodeWithTag("scrollback_indicator").assertExists()
         val snapshot = TerminalRepository.snapshot(sessionId)
         assertNotNull(snapshot)
         assertEquals(
@@ -130,13 +148,16 @@ class RealTerminalPtyTest {
             12,
             snapshot!!.scrollbackOffset,
         )
+        val viewport = composeRule.onNodeWithTag("terminal_viewport")
+            .fetchSemanticsNode().boundsInRoot
+        assertEquals(
+            "Scrollback indicator must not resize the terminal viewport",
+            initialViewport,
+            viewport,
+        )
         val expectedRows = snapshot.rows.map { row ->
             row.runs.joinToString("") { it.text }.trimEnd()
         }
-        val viewport = composeRule.onNodeWithTag("terminal_viewport")
-            .fetchSemanticsNode().boundsInRoot
-        val lineHeightPx = (FONT_SIZE_SP * LINE_HEIGHT_RATIO) *
-            context.resources.displayMetrics.scaledDensity
         val lastNonEmpty = expectedRows.indexOfLast { it.isNotEmpty() }
         assertTrue("Expected non-empty terminal rows", lastNonEmpty >= 0)
         val lastText = expectedRows[lastNonEmpty]
