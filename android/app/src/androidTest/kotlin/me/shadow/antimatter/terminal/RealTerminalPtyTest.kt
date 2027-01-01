@@ -116,9 +116,9 @@ class RealTerminalPtyTest {
             .fetchSemanticsNode().boundsInRoot
         val lineHeightPx = (FONT_SIZE_SP * LINE_HEIGHT_RATIO) *
             context.resources.displayMetrics.scaledDensity
-        val expectedRows = (initialViewport.height / lineHeightPx).toInt().coerceIn(4, 200)
+        val expectedViewportRows = (initialViewport.height / lineHeightPx).toInt().coerceIn(4, 200)
         composeRule.waitUntil(timeoutMillis = 10_000) {
-            TerminalRepository.snapshot(sessionId)?.rows?.size == expectedRows
+            TerminalRepository.snapshot(sessionId)?.rows?.size == expectedViewportRows
         }
         composeRule.waitForIdle()
         write(
