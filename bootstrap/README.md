@@ -169,6 +169,38 @@ PTY with the seven launcher environment variables above (the shell may add its
 own variables such as `PWD`/`SHLVL` afterwards) and stores projects under
 `files/projects`.
 
+## Test-only x86_64 emulator bootstrap
+
+Production `packages.txt`, `tiers.txt`, `resolve_packages.py`,
+`build-packages.sh` and the local patches above are unchanged and still
+resolve exactly 96 aarch64 debs (`inputs_hash` `0119f07bd571662b`). For the
+x86_64 API 28 emulator instrumented tests, `build.yml` separately builds a
+minimal test-only bootstrap from `test-packages.txt` and `test-tiers.txt`:
+
+- 15 main packages, 0 subpackages, 4 tiers: `bash`, `bash-completion`,
+  `coreutils` and their runtime closure (`ca-certificates`,
+  `libandroid-support`, `libc++`, `libiconv`, `ncurses`, `pcre2`, `zlib`,
+  `libandroid-selinux`, `libgmp`, `openssl3`, `readline`, `openssl`).
+- `resolve_test_packages.py` validates the closure and prints its plan
+  `inputs_hash` `20f2c63886f33391`; `build-test-packages.sh` runs the same builder image
+  against `test-tier1`..`test-tier4`; `assemble_test.py` packages the debs as
+  `bootstrap-test-x86_64.zip` with the same `PERMISSIONS.txt`/`SYMLINKS.txt`/
+  `DIRECTORIES.txt` format.
+- CI stages the archive as the androidTest asset
+  `android/app/src/androidTest/assets/bootstrap-test-x86_64.zip`; it is never
+  packaged into the production debug/release APK. `RealPtyBootstrap` extracts
+  it into the test app's private `/data/data/me.shadow.antimatter/files/usr`
+  during instrumentation tests, allowing `RealTerminalPtyTest` to run the
+  production Rust PTY code with a real x86_64 bash.
+
+| File | Purpose |
+|------|---------|
+| `test-packages.txt` | Root packages for the minimal x86_64 test-only userland |
+| `test-tiers.txt` | Validated build tiers for the test closure (4 tiers) |
+| `resolve_test_packages.py` | Resolves and validates the test closure; computes its plan `inputs_hash` |
+| `build-test-packages.sh` | Builder-container entry point for test tiers |
+| `assemble_test.py` | Assembles `bootstrap-test-x86_64.zip` and the test metadata files |
+
 ## Licensing and source
 
 Antimatter's userland is built from open-source packages in termux-packages at
