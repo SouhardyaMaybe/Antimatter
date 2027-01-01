@@ -199,9 +199,11 @@ fun TerminalScreen(
     // Measure the real monospace advance so row layout, PTY columns and URL
     // hit-testing all share the exact same cell geometry.
     val charWidthPx = remember(fontSizeSp, density.density, density.fontScale) {
-        val paint = Paint(Typeface.MONOSPACE)
         val textSizePx = with(density) { fontSizeSp.sp.toPx() }
-        paint.textSize = textSizePx
+        val paint = Paint().apply {
+            typeface = Typeface.MONOSPACE
+            textSize = textSizePx
+        }
         val measured = paint.measureText("M")
         if (measured > 0f) measured else textSizePx * CHAR_WIDTH_RATIO
     }

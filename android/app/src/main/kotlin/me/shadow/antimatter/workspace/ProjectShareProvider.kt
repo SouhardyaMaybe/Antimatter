@@ -41,14 +41,17 @@ class ProjectShareProvider : ContentProvider() {
         val columns = projection?.takeIf { it.isNotEmpty() }
             ?: arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE)
         val cursor = MatrixCursor(columns)
-        val row = columns.map { column ->
-            when (column) {
-                OpenableColumns.DISPLAY_NAME -> file.name
-                OpenableColumns.SIZE -> file.length()
-                else -> null
-            }
-        }.toTypedArray()
-        cursor.addRow(row)
+        val row = ArrayList<Any?>(columns.size)
+        for (column in columns) {
+            row.add(
+                when (column) {
+                    OpenableColumns.DISPLAY_NAME -> file.name
+                    OpenableColumns.SIZE -> file.length()
+                    else -> null
+                },
+            )
+        }
+        cursor.addRow(row.toTypedArray())
         return cursor
     }
 

@@ -376,7 +376,7 @@ object ProjectTransfer {
     fun listChildren(project: File, relativeDir: String): List<File> {
         val dir = resolveProjectPath(project, relativeDir)
         if (!dir.isDirectory) throw IOException("Folder is missing")
-        val children = dir.listFiles() ?: emptyList()
+        val children: List<File> = dir.listFiles()?.toList() ?: emptyList()
         return children
             .filterNot { Files.isSymbolicLink(it.toPath()) }
             .sortedWith(
